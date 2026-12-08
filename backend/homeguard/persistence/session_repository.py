@@ -1,0 +1,2007 @@
+"""Encrypted SQLCipher repository for arrival sessions, routines, and step states."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from collections.abc import Callable, Sequence
+from contextlib import suppress
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any, Literal
+from uuid import uuid4
+
+from homeguard.adapters.door.models import DoorEvent
+from homeguard.domain.enums import (
+    ArrivalStatus,
+    FsmState,
+    Role,
+    VerificationStatus,
+)
+from homeguard.persistence.connection import (
+    PrimaryWriterCoordinator,
+    SqlCipherConnection,
+    open_encrypted_connection,
+)
+from homeguard.persistence.errors import PersistenceError
+from homeguard.persistence.keys import KeyProvider
+
+
+def _utc_iso(ts: datetime) -> str:
+    if ts.tzinfo is None:
+        raise ValueError("timestamp must be timezone-aware")
+    return ts.astimezone(UTC).isoformat()
+
+
+def build_transition_idempotency_key(
+    session_id: str,
+    step_id: str | None,
+    transition_type: str,
+    origin_key: str,
+) -> str:
+    """Build deterministic SHA-256 transition idempotency key per architecture.md §3.2."""
+    step_part = step_id if step_id is not None else "none"
+    material = f"{session_id}:{step_part}:{transition_type}:{origin_key}"
+    return hashlib.sha256(material.encode()).hexdigest()
+
+
+@dataclass(frozen=True, slots=True)
+class ChildRecord:
+    """Persisted row from CHILDREN."""
+
+    id: str
+    display_name: str
+    age_years: int
+    tts_rate: float
+    active: bool
+
+
+@dataclass(frozen=True, slots=True)
+class RoutineRecord:
+    """Persisted row from ROUTINES."""
+
+    id: str
+    child_id: str
+    name: str
+    weekday_mask: int
+    window_start_local: str
+    window_end_local: str
+    cutoff_local: str
+    active: bool
+
+
+@dataclass(frozen=True, slots=True)
+class TaskStepRecord:
+    """Persisted row from TASK_STEPS."""
+
+    id: str
+    routine_id: str
+    step_order: int
+    title: str
+    prompt_template: str
+    verification_mode: VerificationStatus
+    is_blocking: bool
+    reminder_interval_sec: int
+    max_reminders: int
+    sensor_id: str | None = None
+    expected_sensor_event: str | None = None
+    established_physical_fact: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class SessionRecord:
+    """Persisted row from SESSIONS."""
+
+    id: str
+    child_id: str
+    routine_id: str
+    trigger_door_event_id: str | None
+    arrival_status: ArrivalStatus
+    fsm_state: FsmState
+    current_step_id: str | None
+    completion_idempotency_key: str | None
+    started_at_utc: str
+    ended_at_utc: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class SessionStepStateRecord:
+    """Persisted row from SESSION_STEP_STATES."""
+
+    id: str
+    session_id: str
+    step_id: str
+    transition_idempotency_key: str
+    verification_status: VerificationStatus
+    reason: str | None
+    completed_at_utc: str
+
+
+@dataclass(frozen=True, slots=True)
+class DemoTaskSpec:
+    """Configurable task template seeded into TASK_STEPS for the Phase 4 MVP demo."""
+
+    step_id: str
+    step_order: int
+    title: str
+    prompt_template: str
+    verification_mode: VerificationStatus = VerificationStatus.CHILD_REPORTED
+
+
+@dataclass(frozen=True, slots=True)
+class ArrivalSessionCreateResult:
+    """Result of idempotent arrival session creation from a DoorEvent."""
+
+    session: SessionRecord | None
+    created: bool
+    eligible: bool
+    reason: str
+
+
+@dataclass(frozen=True, slots=True)
+class StepOutcomePersistResult:
+    """Result of recording a task step outcome and updating session state."""
+
+    session: SessionRecord
+    step_state: SessionStepStateRecord
+    next_step: TaskStepRecord | None
+    inserted: bool
+    session_completed: bool
+
+
+class InvalidSessionTransitionError(PersistenceError):
+    """Raised when a requested session or step transition violates FSM state rules."""
+
+    def __init__(self, message: str) -> None:
+        super().__init__(message, error_code="INVALID_SESSION_TRANSITION")
+
+
+class SessionRepository:
+    """SQLCipher-backed repository for arrival sessions, routines, and task outcomes."""
+
+    def __init__(
+        self,
+        *,
+        db_path: Path,
+        key_provider: KeyProvider,
+        writer_coordinator: PrimaryWriterCoordinator,
+        commit_fn: Callable[[SqlCipherConnection, str], None] | None = None,
+    ) -> None:
+        self._db_path = db_path
+        self._key_provider = key_provider
+        self._writer_coordinator = writer_coordinator
+        self._commit_fn = commit_fn
+
+    def _open_conn(self, *, readonly: bool = False) -> SqlCipherConnection:
+        dek = self._key_provider.get_primary_dek()
+        return open_encrypted_connection(self._db_path, dek, readonly=readonly)
+
+    def _commit(self, conn: SqlCipherConnection, operation: str) -> None:
+        try:
+            if self._commit_fn is not None:
+                self._commit_fn(conn, operation)
+            else:
+                conn.commit()
+        except PersistenceError:
+            raise
+        except Exception as exc:
+            raise PersistenceError(
+                f"SQLCipher commit outcome unknown during {operation}: {exc}",
+                error_code="COMMIT_OUTCOME_UNKNOWN",
+            ) from exc
+
+    @staticmethod
+    def _row_to_session(row: tuple[Any, ...]) -> SessionRecord:
+        return SessionRecord(
+            id=str(row[0]),
+            child_id=str(row[1]),
+            routine_id=str(row[2]),
+            trigger_door_event_id=str(row[3]) if row[3] is not None else None,
+            arrival_status=ArrivalStatus(str(row[4])),
+            fsm_state=FsmState(str(row[5])),
+            current_step_id=str(row[6]) if row[6] is not None else None,
+            completion_idempotency_key=str(row[7]) if row[7] is not None else None,
+            started_at_utc=str(row[8]),
+            ended_at_utc=str(row[9]) if row[9] is not None else None,
+        )
+
+    @staticmethod
+    def _row_to_step(row: tuple[Any, ...]) -> TaskStepRecord:
+        return TaskStepRecord(
+            id=str(row[0]),
+            routine_id=str(row[1]),
+            step_order=int(row[2]),
+            title=str(row[3]),
+            prompt_template=str(row[4]),
+            verification_mode=VerificationStatus(str(row[5])),
+            is_blocking=bool(int(row[6])),
+            reminder_interval_sec=int(row[7]),
+            max_reminders=int(row[8]),
+            sensor_id=str(row[9]) if len(row) >= 12 and row[9] is not None else None,
+            expected_sensor_event=str(row[10]) if len(row) >= 12 and row[10] is not None else None,
+            established_physical_fact=(
+                str(row[11]) if len(row) >= 12 and row[11] is not None else None
+            ),
+        )
+
+    @staticmethod
+    def _row_to_step_state(row: tuple[Any, ...]) -> SessionStepStateRecord:
+        return SessionStepStateRecord(
+            id=str(row[0]),
+            session_id=str(row[1]),
+            step_id=str(row[2]),
+            transition_idempotency_key=str(row[3]),
+            verification_status=VerificationStatus(str(row[4])),
+            reason=str(row[5]) if row[5] is not None else None,
+            completed_at_utc=str(row[6]),
+        )
+
+    def ensure_demo_routine(
+        self,
+        steps: Sequence[DemoTaskSpec],
+        *,
+        child_id: str = "child-demo-1",
+        child_display_name: str = "Alex",
+        routine_id: str = "routine-demo-arrival",
+        routine_name: str = "After-School Routine",
+    ) -> tuple[ChildRecord, RoutineRecord, list[TaskStepRecord]]:
+        """Idempotently ensure the demo child, routine, and deterministic TASK_STEPS exist."""
+        if not steps:
+            raise ValueError("steps must contain at least one task")
+
+        with self._writer_coordinator.acquire():
+            conn = self._open_conn(readonly=False)
+            try:
+                conn.execute("BEGIN IMMEDIATE;")
+                conn.execute(
+                    """
+                    INSERT OR IGNORE INTO CHILDREN (id, display_name, age_years, tts_rate, active)
+                    VALUES (?, ?, 8, 1.0, 1);
+                    """,
+                    (child_id, child_display_name),
+                )
+                conn.execute(
+                    """
+                    INSERT OR IGNORE INTO ROUTINES (
+                        id, child_id, name, weekday_mask, window_start_local,
+                        window_end_local, cutoff_local, active
+                    ) VALUES (?, ?, ?, 127, '14:00', '19:00', '20:30', 1);
+                    """,
+                    (routine_id, child_id, routine_name),
+                )
+                existing_steps = conn.execute(
+                    """
+                    SELECT id, routine_id, step_order, title, prompt_template,
+                           verification_mode, is_blocking, reminder_interval_sec, max_reminders
+                    FROM TASK_STEPS
+                    WHERE routine_id = ?
+                    ORDER BY step_order ASC;
+                    """,
+                    (routine_id,),
+                ).fetchall()
+                if not existing_steps:
+                    for spec in steps:
+                        if spec.verification_mode == VerificationStatus.SENSOR_VERIFIED:
+                            raise ValueError(
+                                "DemoTaskSpec cannot use SENSOR_VERIFIED without hardware mapping"
+                            )
+                        conn.execute(
+                            """
+                            INSERT INTO TASK_STEPS (
+                                id, routine_id, step_order, title, prompt_template,
+                                verification_mode, sensor_id, expected_sensor_event,
+                                established_physical_fact, is_blocking,
+                                reminder_interval_sec, max_reminders
+                            ) VALUES (?, ?, ?, ?, ?, ?, NULL, NULL, NULL, 0, 180, 3);
+                            """,
+                            (
+                                spec.step_id,
+                                routine_id,
+                                spec.step_order,
+                                spec.title,
+                                spec.prompt_template,
+                                spec.verification_mode.value,
+                            ),
+                        )
+
+                child_row = conn.execute(
+                    """
+                    SELECT id, display_name, age_years, tts_rate, active
+                    FROM CHILDREN WHERE id = ?;
+                    """,
+                    (child_id,),
+                ).fetchone()
+                routine_row = conn.execute(
+                    """
+                    SELECT id, child_id, name, weekday_mask, window_start_local,
+                           window_end_local, cutoff_local, active
+                    FROM ROUTINES WHERE id = ?;
+                    """,
+                    (routine_id,),
+                ).fetchone()
+                step_rows = conn.execute(
+                    """
+                    SELECT id, routine_id, step_order, title, prompt_template,
+                           verification_mode, is_blocking, reminder_interval_sec, max_reminders
+                    FROM TASK_STEPS
+                    WHERE routine_id = ?
+                    ORDER BY step_order ASC;
+                    """,
+                    (routine_id,),
+                ).fetchall()
+                self._commit(conn, "ensure_demo_routine")
+            except PersistenceError:
+                with suppress(Exception):
+                    if conn.in_transaction:
+                        conn.rollback()
+                raise
+            except Exception as exc:
+                with suppress(Exception):
+                    if conn.in_transaction:
+                        conn.rollback()
+                raise PersistenceError(
+                    f"Failed to seed demo routine: {exc}",
+                    error_code="DB_WRITE_FAILED",
+                ) from exc
+            finally:
+                conn.close()
+
+        assert child_row is not None
+        assert routine_row is not None
+        child = ChildRecord(
+            id=str(child_row[0]),
+            display_name=str(child_row[1]),
+            age_years=int(child_row[2]),
+            tts_rate=float(child_row[3]),
+            active=bool(int(child_row[4])),
+        )
+        routine = RoutineRecord(
+            id=str(routine_row[0]),
+            child_id=str(routine_row[1]),
+            name=str(routine_row[2]),
+            weekday_mask=int(routine_row[3]),
+            window_start_local=str(routine_row[4]),
+            window_end_local=str(routine_row[5]),
+            cutoff_local=str(routine_row[6]),
+            active=bool(int(routine_row[7])),
+        )
+        return child, routine, [self._row_to_step(row) for row in step_rows]
+
+    def get_active_session(self) -> SessionRecord | None:
+        """Return the active (un-ended) session if one exists."""
+        conn = self._open_conn(readonly=True)
+        try:
+            row = conn.execute(
+                """
+                SELECT id, child_id, routine_id, trigger_door_event_id, arrival_status,
+                       fsm_state, current_step_id, completion_idempotency_key,
+                       started_at_utc, ended_at_utc
+                FROM SESSIONS
+                WHERE ended_at_utc IS NULL
+                ORDER BY started_at_utc DESC, rowid DESC
+                LIMIT 1;
+                """
+            ).fetchone()
+        finally:
+            conn.close()
+        return self._row_to_session(row) if row is not None else None
+
+    def get_latest_session(self) -> SessionRecord | None:
+        """Return the most recent session (active or ended)."""
+        conn = self._open_conn(readonly=True)
+        try:
+            row = conn.execute(
+                """
+                SELECT id, child_id, routine_id, trigger_door_event_id, arrival_status,
+                       fsm_state, current_step_id, completion_idempotency_key,
+                       started_at_utc, ended_at_utc
+                FROM SESSIONS
+                ORDER BY started_at_utc DESC, rowid DESC
+                LIMIT 1;
+                """
+            ).fetchone()
+        finally:
+            conn.close()
+        return self._row_to_session(row) if row is not None else None
+
+    def get_session(self, session_id: str) -> SessionRecord | None:
+        """Fetch a session by ID."""
+        conn = self._open_conn(readonly=True)
+        try:
+            row = conn.execute(
+                """
+                SELECT id, child_id, routine_id, trigger_door_event_id, arrival_status,
+                       fsm_state, current_step_id, completion_idempotency_key,
+                       started_at_utc, ended_at_utc
+                FROM SESSIONS
+                WHERE id = ?;
+                """,
+                (session_id,),
+            ).fetchone()
+        finally:
+            conn.close()
+        return self._row_to_session(row) if row is not None else None
+
+    def get_routine_steps(self, routine_id: str) -> list[TaskStepRecord]:
+        """List all steps for ``routine_id`` in deterministic ``step_order ASC`` order."""
+        conn = self._open_conn(readonly=True)
+        try:
+            rows = conn.execute(
+                """
+                SELECT id, routine_id, step_order, title, prompt_template,
+                       verification_mode, is_blocking, reminder_interval_sec, max_reminders,
+                       sensor_id, expected_sensor_event, established_physical_fact
+                FROM TASK_STEPS
+                WHERE routine_id = ?
+                ORDER BY step_order ASC;
+                """,
+                (routine_id,),
+            ).fetchall()
+        finally:
+            conn.close()
+        return [self._row_to_step(row) for row in rows]
+
+    def get_session_step_states(self, session_id: str) -> list[SessionStepStateRecord]:
+        """List recorded task outcomes for ``session_id`` ordered chronologically."""
+        conn = self._open_conn(readonly=True)
+        try:
+            rows = conn.execute(
+                """
+                SELECT id, session_id, step_id, transition_idempotency_key,
+                       verification_status, reason, completed_at_utc
+                FROM SESSION_STEP_STATES
+                WHERE session_id = ?
+                ORDER BY completed_at_utc ASC, rowid ASC;
+                """,
+                (session_id,),
+            ).fetchall()
+        finally:
+            conn.close()
+        return [self._row_to_step_state(row) for row in rows]
+
+    def get_next_pending_step(self, session_id: str) -> TaskStepRecord | None:
+        """Deterministically load the first step in the session routine without a recorded state."""
+        conn = self._open_conn(readonly=True)
+        try:
+            row = conn.execute(
+                """
+                SELECT ts.id, ts.routine_id, ts.step_order, ts.title, ts.prompt_template,
+                       ts.verification_mode, ts.is_blocking, ts.reminder_interval_sec,
+                       ts.max_reminders, ts.sensor_id, ts.expected_sensor_event,
+                       ts.established_physical_fact
+                FROM SESSIONS AS s
+                JOIN TASK_STEPS AS ts ON ts.routine_id = s.routine_id
+                LEFT JOIN SESSION_STEP_STATES AS sss
+                    ON sss.session_id = s.id AND sss.step_id = ts.id
+                WHERE s.id = ? AND sss.id IS NULL
+                ORDER BY ts.step_order ASC
+                LIMIT 1;
+                """,
+                (session_id,),
+            ).fetchone()
+        finally:
+            conn.close()
+        return self._row_to_step(row) if row is not None else None
+
+    def create_arrival_session(
+        self,
+        *,
+        session_id: str,
+        child_id: str,
+        routine_id: str,
+        door_event: DoorEvent,
+        started_at_utc: datetime,
+        adapter_type: str = "simulator",
+    ) -> ArrivalSessionCreateResult:
+        """Persist an arrival session from a DoorEvent atomically and idempotently."""
+        occurred_iso = _utc_iso(door_event.occurred_at_utc)
+        started_iso = _utc_iso(started_at_utc)
+
+        with self._writer_coordinator.acquire():
+            conn = self._open_conn(readonly=False)
+            try:
+                conn.execute("BEGIN IMMEDIATE;")
+                conn.execute(
+                    """
+                    INSERT OR IGNORE INTO DOOR_ADAPTERS (
+                        id, adapter_type, door_name, config_enc_json,
+                        last_heartbeat_utc, health_status
+                    ) VALUES (?, ?, ?, '{}', ?, ?);
+                    """,
+                    (
+                        door_event.source_adapter,
+                        adapter_type,
+                        door_event.door_id,
+                        occurred_iso,
+                        door_event.health_state.value,
+                    ),
+                )
+
+                door_row = conn.execute(
+                    """
+                    SELECT id
+                    FROM DOOR_EVENTS
+                    WHERE adapter_id = ? AND external_event_id = ?;
+                    """,
+                    (door_event.source_adapter, door_event.external_event_id),
+                ).fetchone()
+                if door_row is not None:
+                    persisted_door_event_id = str(door_row[0])
+                else:
+                    persisted_door_event_id = door_event.event_id
+                    conn.execute(
+                        """
+                        INSERT INTO DOOR_EVENTS (
+                            id, adapter_id, external_event_id, event_type,
+                            occurred_at_utc, disposition
+                        ) VALUES (?, ?, ?, ?, ?, 'EMITTED');
+                        """,
+                        (
+                            persisted_door_event_id,
+                            door_event.source_adapter,
+                            door_event.external_event_id,
+                            door_event.event_type.value,
+                            occurred_iso,
+                        ),
+                    )
+
+                existing_by_door = conn.execute(
+                    """
+                    SELECT id, child_id, routine_id, trigger_door_event_id, arrival_status,
+                           fsm_state, current_step_id, completion_idempotency_key,
+                           started_at_utc, ended_at_utc
+                    FROM SESSIONS
+                    WHERE trigger_door_event_id = ?
+                    LIMIT 1;
+                    """,
+                    (persisted_door_event_id,),
+                ).fetchone()
+                if existing_by_door is not None:
+                    self._commit(conn, "create_arrival_session_idempotent")
+                    return ArrivalSessionCreateResult(
+                        session=self._row_to_session(existing_by_door),
+                        created=False,
+                        eligible=False,
+                        reason="duplicate_door_event",
+                    )
+
+                active_row = conn.execute(
+                    """
+                    SELECT id, child_id, routine_id, trigger_door_event_id, arrival_status,
+                           fsm_state, current_step_id, completion_idempotency_key,
+                           started_at_utc, ended_at_utc
+                    FROM SESSIONS
+                    WHERE ended_at_utc IS NULL
+                    LIMIT 1;
+                    """
+                ).fetchone()
+                if active_row is not None:
+                    self._commit(conn, "create_arrival_session_active_exists")
+                    return ArrivalSessionCreateResult(
+                        session=self._row_to_session(active_row),
+                        created=False,
+                        eligible=False,
+                        reason="active_session_already_exists",
+                    )
+
+                conn.execute(
+                    """
+                    INSERT INTO SESSIONS (
+                        id, child_id, routine_id, trigger_door_event_id,
+                        arrival_status, fsm_state, current_step_id,
+                        completion_idempotency_key, started_at_utc, ended_at_utc
+                    ) VALUES (?, ?, ?, ?, ?, ?, NULL, NULL, ?, NULL);
+                    """,
+                    (
+                        session_id,
+                        child_id,
+                        routine_id,
+                        persisted_door_event_id,
+                        ArrivalStatus.DOOR_OPEN_DETECTED.value,
+                        FsmState.ARRIVAL_CONFIRMATION.value,
+                        started_iso,
+                    ),
+                )
+
+                arrival_idem_key = build_transition_idempotency_key(
+                    session_id,
+                    None,
+                    "ARRIVAL_PROMPT",
+                    persisted_door_event_id,
+                )
+                payload_json = json.dumps(
+                    {
+                        "arrival_status": ArrivalStatus.DOOR_OPEN_DETECTED.value,
+                        "fsm_state": FsmState.ARRIVAL_CONFIRMATION.value,
+                        "door_id": door_event.door_id,
+                    },
+                    sort_keys=True,
+                )
+                conn.execute(
+                    """
+                    INSERT INTO SESSION_EVENTS (
+                        id, session_id, transition_idempotency_key, event_type, actor,
+                        structured_payload_json, transcript_text_nullable,
+                        created_at_utc, transcript_expires_at_utc
+                    ) VALUES (?, ?, ?, 'ARRIVAL_PROMPT', 'SYSTEM', ?, NULL, ?, NULL);
+                    """,
+                    (
+                        f"evt-{uuid4()}",
+                        session_id,
+                        arrival_idem_key,
+                        payload_json,
+                        started_iso,
+                    ),
+                )
+
+                created_row = conn.execute(
+                    """
+                    SELECT id, child_id, routine_id, trigger_door_event_id, arrival_status,
+                           fsm_state, current_step_id, completion_idempotency_key,
+                           started_at_utc, ended_at_utc
+                    FROM SESSIONS
+                    WHERE id = ?;
+                    """,
+                    (session_id,),
+                ).fetchone()
+                self._commit(conn, "create_arrival_session")
+            except PersistenceError:
+                with suppress(Exception):
+                    if conn.in_transaction:
+                        conn.rollback()
+                raise
+            except Exception as exc:
+                with suppress(Exception):
+                    if conn.in_transaction:
+                        conn.rollback()
+                raise PersistenceError(
+                    f"Failed to persist arrival session: {exc}",
+                    error_code="DB_WRITE_FAILED",
+                ) from exc
+            finally:
+                conn.close()
+
+        assert created_row is not None
+        return ArrivalSessionCreateResult(
+            session=self._row_to_session(created_row),
+            created=True,
+            eligible=True,
+            reason="arrival_session_created",
+        )
+
+    def confirm_arrival_by_child(
+        self,
+        *,
+        session_id: str,
+        confirmation_source: str,
+        confirmed_at_utc: datetime,
+        origin_key: str,
+    ) -> tuple[SessionRecord, TaskStepRecord | None]:
+        """Record CHILD_SELF_CONFIRMED (unverified ID) and start Step 1 deterministically."""
+        confirmed_iso = _utc_iso(confirmed_at_utc)
+        with self._writer_coordinator.acquire():
+            conn = self._open_conn(readonly=False)
+            try:
+                conn.execute("BEGIN IMMEDIATE;")
+                row = conn.execute(
+                    """
+                    SELECT id, child_id, routine_id, trigger_door_event_id, arrival_status,
+                           fsm_state, current_step_id, completion_idempotency_key,
+                           started_at_utc, ended_at_utc
+                    FROM SESSIONS
+                    WHERE id = ?;
+                    """,
+                    (session_id,),
+                ).fetchone()
+                if row is None:
+                    raise InvalidSessionTransitionError(f"Session not found: {session_id}")
+                session = self._row_to_session(row)
+
+                if (
+                    session.ended_at_utc is not None
+                    or session.arrival_status == ArrivalStatus.UNCONFIRMED_DISMISSED
+                    or session.fsm_state != FsmState.ARRIVAL_CONFIRMATION
+                ):
+                    raise InvalidSessionTransitionError(
+                        "Child self-confirmation is only valid while session is in "
+                        "ARRIVAL_CONFIRMATION"
+                    )
+
+                step_row = conn.execute(
+                    """
+                    SELECT ts.id, ts.routine_id, ts.step_order, ts.title, ts.prompt_template,
+                           ts.verification_mode, ts.is_blocking, ts.reminder_interval_sec,
+                           ts.max_reminders
+                    FROM TASK_STEPS AS ts
+                    LEFT JOIN SESSION_STEP_STATES AS sss
+                        ON sss.session_id = ? AND sss.step_id = ts.id
+                    WHERE ts.routine_id = ? AND sss.id IS NULL
+                    ORDER BY ts.step_order ASC
+                    LIMIT 1;
+                    """,
+                    (session_id, session.routine_id),
+                ).fetchone()
+                first_step = self._row_to_step(step_row) if step_row is not None else None
+
+                next_fsm = (
+                    FsmState.SESSION_ACTIVE.value
+                    if first_step is not None
+                    else FsmState.SESSION_COMPLETE.value
+                )
+                ended_at = None if first_step is not None else confirmed_iso
+                next_step_id = first_step.id if first_step is not None else None
+
+                conn.execute(
+                    """
+                    UPDATE SESSIONS
+                    SET arrival_status = ?,
+                        fsm_state = ?,
+                        current_step_id = ?,
+                        ended_at_utc = ?
+                    WHERE id = ?;
+                    """,
+                    (
+                        ArrivalStatus.CHILD_SELF_CONFIRMED.value,
+                        next_fsm,
+                        next_step_id,
+                        ended_at,
+                        session_id,
+                    ),
+                )
+
+                idem_key = build_transition_idempotency_key(
+                    session_id,
+                    next_step_id,
+                    "CHILD_SELF_CONFIRMED",
+                    origin_key,
+                )
+                payload_json = json.dumps(
+                    {
+                        "arrival_status": ArrivalStatus.CHILD_SELF_CONFIRMED.value,
+                        "confirmation_source": confirmation_source,
+                        "identity_verified": False,
+                        "first_step_id": next_step_id,
+                    },
+                    sort_keys=True,
+                )
+                conn.execute(
+                    """
+                    INSERT OR IGNORE INTO SESSION_EVENTS (
+                        id, session_id, transition_idempotency_key, event_type, actor,
+                        structured_payload_json, transcript_text_nullable,
+                        created_at_utc, transcript_expires_at_utc
+                    ) VALUES (?, ?, ?, 'CHILD_UTTERANCE', 'CHILD', ?, NULL, ?, NULL);
+                    """,
+                    (
+                        f"evt-{uuid4()}",
+                        session_id,
+                        idem_key,
+                        payload_json,
+                        confirmed_iso,
+                    ),
+                )
+
+                updated_row = conn.execute(
+                    """
+                    SELECT id, child_id, routine_id, trigger_door_event_id, arrival_status,
+                           fsm_state, current_step_id, completion_idempotency_key,
+                           started_at_utc, ended_at_utc
+                    FROM SESSIONS
+                    WHERE id = ?;
+                    """,
+                    (session_id,),
+                ).fetchone()
+                self._commit(conn, "confirm_arrival_by_child")
+            except PersistenceError:
+                with suppress(Exception):
+                    if conn.in_transaction:
+                        conn.rollback()
+                raise
+            except Exception as exc:
+                with suppress(Exception):
+                    if conn.in_transaction:
+                        conn.rollback()
+                raise PersistenceError(
+                    f"Failed to confirm arrival by child: {exc}",
+                    error_code="DB_WRITE_FAILED",
+                ) from exc
+            finally:
+                conn.close()
+
+        assert updated_row is not None
+        return self._row_to_session(updated_row), first_step
+
+    def confirm_arrival_by_parent(
+        self,
+        *,
+        session_id: str,
+        actor_id: str,
+        actor_role: Role,
+        confirmed_at_utc: datetime,
+        origin_key: str,
+        allow_caregiver: bool = False,
+    ) -> SessionRecord:
+        """Upgrade an un-dismissed session to PARENT_CONFIRMED via authorized parent."""
+        if actor_role == Role.ADMIN_PARENT or (actor_role == Role.CAREGIVER and allow_caregiver):
+            pass
+        else:
+            raise InvalidSessionTransitionError(
+                "Only authenticated ADMIN_PARENT or authorized CAREGIVER may establish "
+                "PARENT_CONFIRMED"
+            )
+        if not actor_id.strip():
+            raise InvalidSessionTransitionError("actor_id must be non-empty")
+
+        confirmed_iso = _utc_iso(confirmed_at_utc)
+        with self._writer_coordinator.acquire():
+            conn = self._open_conn(readonly=False)
+            try:
+                conn.execute("BEGIN IMMEDIATE;")
+                row = conn.execute(
+                    """
+                    SELECT id, child_id, routine_id, trigger_door_event_id, arrival_status,
+                           fsm_state, current_step_id, completion_idempotency_key,
+                           started_at_utc, ended_at_utc
+                    FROM SESSIONS
+                    WHERE id = ?;
+                    """,
+                    (session_id,),
+                ).fetchone()
+                if row is None:
+                    raise InvalidSessionTransitionError(f"Session not found: {session_id}")
+                session = self._row_to_session(row)
+                if session.arrival_status == ArrivalStatus.UNCONFIRMED_DISMISSED:
+                    raise InvalidSessionTransitionError(
+                        "Cannot parent-confirm a dismissed arrival session"
+                    )
+
+                before_state = {
+                    "arrival_status": session.arrival_status.value,
+                    "fsm_state": session.fsm_state.value,
+                }
+                conn.execute(
+                    """
+                    UPDATE SESSIONS
+                    SET arrival_status = ?
+                    WHERE id = ?;
+                    """,
+                    (ArrivalStatus.PARENT_CONFIRMED.value, session_id),
+                )
+                audit_idem = build_transition_idempotency_key(
+                    session_id,
+                    None,
+                    "PARENT_CONFIRMED",
+                    origin_key,
+                )
+                after_state = {
+                    "arrival_status": ArrivalStatus.PARENT_CONFIRMED.value,
+                    "fsm_state": session.fsm_state.value,
+                }
+                conn.execute(
+                    """
+                    INSERT OR IGNORE INTO AUDIT_LOGS (
+                        event_id, transition_idempotency_key, timestamp_utc,
+                        actor_id, actor_role, source_ip, action, target_id,
+                        before_state_json, after_state_json, outcome
+                    ) VALUES (?, ?, ?, ?, ?, '127.0.0.1', 'CONFIRM_ARRIVAL', ?, ?, ?, 'OK');
+                    """,
+                    (
+                        f"evt-{uuid4()}",
+                        audit_idem,
+                        confirmed_iso,
+                        actor_id,
+                        actor_role.value,
+                        session_id,
+                        json.dumps(before_state, sort_keys=True),
+                        json.dumps(after_state, sort_keys=True),
+                    ),
+                )
+                updated_row = conn.execute(
+                    """
+                    SELECT id, child_id, routine_id, trigger_door_event_id, arrival_status,
+                           fsm_state, current_step_id, completion_idempotency_key,
+                           started_at_utc, ended_at_utc
+                    FROM SESSIONS
+                    WHERE id = ?;
+                    """,
+                    (session_id,),
+                ).fetchone()
+                self._commit(conn, "confirm_arrival_by_parent")
+            except PersistenceError:
+                with suppress(Exception):
+                    if conn.in_transaction:
+                        conn.rollback()
+                raise
+            except Exception as exc:
+                with suppress(Exception):
+                    if conn.in_transaction:
+                        conn.rollback()
+                raise PersistenceError(
+                    f"Failed to confirm arrival by parent: {exc}",
+                    error_code="DB_WRITE_FAILED",
+                ) from exc
+            finally:
+                conn.close()
+
+        assert updated_row is not None
+        return self._row_to_session(updated_row)
+
+    def dismiss_arrival(
+        self,
+        *,
+        session_id: str,
+        actor: Literal["SYSTEM", "PARENT", "CHILD"],
+        reason: str,
+        dismissed_at_utc: datetime,
+        origin_key: str,
+    ) -> SessionRecord:
+        """Fail closed to UNCONFIRMED_DISMISSED and return persisted session state to IDLE."""
+        dismissed_iso = _utc_iso(dismissed_at_utc)
+        with self._writer_coordinator.acquire():
+            conn = self._open_conn(readonly=False)
+            try:
+                conn.execute("BEGIN IMMEDIATE;")
+                row = conn.execute(
+                    """
+                    SELECT id, child_id, routine_id, trigger_door_event_id, arrival_status,
+                           fsm_state, current_step_id, completion_idempotency_key,
+                           started_at_utc, ended_at_utc
+                    FROM SESSIONS
+                    WHERE id = ?;
+                    """,
+                    (session_id,),
+                ).fetchone()
+                if row is None:
+                    raise InvalidSessionTransitionError(f"Session not found: {session_id}")
+                session = self._row_to_session(row)
+                if (
+                    session.ended_at_utc is not None
+                    or session.fsm_state != FsmState.ARRIVAL_CONFIRMATION
+                ):
+                    raise InvalidSessionTransitionError(
+                        "Dismissal is only permitted during ARRIVAL_CONFIRMATION"
+                    )
+
+                conn.execute(
+                    """
+                    UPDATE SESSIONS
+                    SET arrival_status = ?,
+                        fsm_state = ?,
+                        current_step_id = NULL,
+                        ended_at_utc = ?
+                    WHERE id = ?;
+                    """,
+                    (
+                        ArrivalStatus.UNCONFIRMED_DISMISSED.value,
+                        FsmState.IDLE.value,
+                        dismissed_iso,
+                        session_id,
+                    ),
+                )
+
+                idem_key = build_transition_idempotency_key(
+                    session_id,
+                    None,
+                    "UNCONFIRMED_DISMISSED",
+                    origin_key,
+                )
+                payload_json = json.dumps(
+                    {
+                        "arrival_status": ArrivalStatus.UNCONFIRMED_DISMISSED.value,
+                        "reason": reason,
+                        "routine_started": False,
+                    },
+                    sort_keys=True,
+                )
+                conn.execute(
+                    """
+                    INSERT OR IGNORE INTO SESSION_EVENTS (
+                        id, session_id, transition_idempotency_key, event_type, actor,
+                        structured_payload_json, transcript_text_nullable,
+                        created_at_utc, transcript_expires_at_utc
+                    ) VALUES (?, ?, ?, 'SESSION_END', ?, ?, NULL, ?, NULL);
+                    """,
+                    (
+                        f"evt-{uuid4()}",
+                        session_id,
+                        idem_key,
+                        actor,
+                        payload_json,
+                        dismissed_iso,
+                    ),
+                )
+
+                updated_row = conn.execute(
+                    """
+                    SELECT id, child_id, routine_id, trigger_door_event_id, arrival_status,
+                           fsm_state, current_step_id, completion_idempotency_key,
+                           started_at_utc, ended_at_utc
+                    FROM SESSIONS
+                    WHERE id = ?;
+                    """,
+                    (session_id,),
+                ).fetchone()
+                self._commit(conn, "dismiss_arrival")
+            except PersistenceError:
+                with suppress(Exception):
+                    if conn.in_transaction:
+                        conn.rollback()
+                raise
+            except Exception as exc:
+                with suppress(Exception):
+                    if conn.in_transaction:
+                        conn.rollback()
+                raise PersistenceError(
+                    f"Failed to dismiss arrival session: {exc}",
+                    error_code="DB_WRITE_FAILED",
+                ) from exc
+            finally:
+                conn.close()
+
+        assert updated_row is not None
+        return self._row_to_session(updated_row)
+
+    def record_step_outcome(
+        self,
+        *,
+        session_id: str,
+        step_id: str,
+        verification_status: VerificationStatus,
+        reason: str,
+        origin_key: str,
+        recorded_at_utc: datetime,
+    ) -> StepOutcomePersistResult:
+        """Record CHILD_REPORTED or UNVERIFIED outcome atomically and advance/complete session."""
+        if verification_status not in (
+            VerificationStatus.CHILD_REPORTED,
+            VerificationStatus.UNVERIFIED,
+        ):
+            raise ValueError(
+                "Phase 4 MVP child routine runner only permits CHILD_REPORTED or UNVERIFIED "
+                f"(rejected {verification_status.value})"
+            )
+
+        recorded_iso = _utc_iso(recorded_at_utc)
+        idem_key = build_transition_idempotency_key(
+            session_id,
+            step_id,
+            f"STEP_{verification_status.value}",
+            origin_key,
+        )
+
+        with self._writer_coordinator.acquire():
+            conn = self._open_conn(readonly=False)
+            try:
+                conn.execute("BEGIN IMMEDIATE;")
+                session_row = conn.execute(
+                    """
+                    SELECT id, child_id, routine_id, trigger_door_event_id, arrival_status,
+                           fsm_state, current_step_id, completion_idempotency_key,
+                           started_at_utc, ended_at_utc
+                    FROM SESSIONS
+                    WHERE id = ?;
+                    """,
+                    (session_id,),
+                ).fetchone()
+                if session_row is None:
+                    raise InvalidSessionTransitionError(f"Session not found: {session_id}")
+                session = self._row_to_session(session_row)
+
+                existing_idem_row = conn.execute(
+                    """
+                    SELECT id, session_id, step_id, transition_idempotency_key,
+                           verification_status, reason, completed_at_utc
+                    FROM SESSION_STEP_STATES
+                    WHERE session_id = ? AND step_id = ? AND transition_idempotency_key = ?;
+                    """,
+                    (session_id, step_id, idem_key),
+                ).fetchone()
+                if existing_idem_row is not None:
+                    next_row = conn.execute(
+                        """
+                        SELECT id, routine_id, step_order, title, prompt_template,
+                               verification_mode, is_blocking, reminder_interval_sec,
+                               max_reminders
+                        FROM TASK_STEPS
+                        WHERE id = ?;
+                        """,
+                        (session.current_step_id,),
+                    ).fetchone()
+                    self._commit(conn, "record_step_outcome_idempotent")
+                    return StepOutcomePersistResult(
+                        session=session,
+                        step_state=self._row_to_step_state(existing_idem_row),
+                        next_step=self._row_to_step(next_row) if next_row is not None else None,
+                        inserted=False,
+                        session_completed=session.fsm_state == FsmState.SESSION_COMPLETE,
+                    )
+
+                if (
+                    session.ended_at_utc is not None
+                    or session.arrival_status
+                    not in (ArrivalStatus.CHILD_SELF_CONFIRMED, ArrivalStatus.PARENT_CONFIRMED)
+                    or session.fsm_state != FsmState.SESSION_ACTIVE
+                ):
+                    raise InvalidSessionTransitionError(
+                        "Task outcomes cannot be recorded unless session is SESSION_ACTIVE "
+                        "after confirmation"
+                    )
+
+                if session.current_step_id != step_id:
+                    raise InvalidSessionTransitionError(
+                        f"Expected current step {session.current_step_id!r}, got {step_id!r}"
+                    )
+
+                state_id = f"step-{uuid4()}"
+                conn.execute(
+                    """
+                    INSERT INTO SESSION_STEP_STATES (
+                        id, session_id, step_id, transition_idempotency_key,
+                        verification_status, reason, completed_at_utc
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?);
+                    """,
+                    (
+                        state_id,
+                        session_id,
+                        step_id,
+                        idem_key,
+                        verification_status.value,
+                        reason,
+                        recorded_iso,
+                    ),
+                )
+
+                next_row = conn.execute(
+                    """
+                    SELECT ts.id, ts.routine_id, ts.step_order, ts.title, ts.prompt_template,
+                           ts.verification_mode, ts.is_blocking, ts.reminder_interval_sec,
+                           ts.max_reminders
+                    FROM TASK_STEPS AS ts
+                    LEFT JOIN SESSION_STEP_STATES AS sss
+                        ON sss.session_id = ? AND sss.step_id = ts.id
+                    WHERE ts.routine_id = ? AND sss.id IS NULL
+                    ORDER BY ts.step_order ASC
+                    LIMIT 1;
+                    """,
+                    (session_id, session.routine_id),
+                ).fetchone()
+                next_step = self._row_to_step(next_row) if next_row is not None else None
+                session_completed = next_step is None
+
+                if next_step is not None:
+                    conn.execute(
+                        """
+                        UPDATE SESSIONS
+                        SET current_step_id = ?
+                        WHERE id = ?;
+                        """,
+                        (next_step.id, session_id),
+                    )
+                else:
+                    completion_idem_key = build_transition_idempotency_key(
+                        session_id,
+                        step_id,
+                        "SESSION_COMPLETE",
+                        origin_key,
+                    )
+                    conn.execute(
+                        """
+                        UPDATE SESSIONS
+                        SET fsm_state = ?,
+                            current_step_id = NULL,
+                            ended_at_utc = ?,
+                            completion_idempotency_key = ?
+                        WHERE id = ?;
+                        """,
+                        (
+                            FsmState.SESSION_COMPLETE.value,
+                            recorded_iso,
+                            completion_idem_key,
+                            session_id,
+                        ),
+                    )
+                    payload_json = json.dumps(
+                        {
+                            "fsm_state": FsmState.SESSION_COMPLETE.value,
+                            "arrival_status": session.arrival_status.value,
+                            "final_step_id": step_id,
+                        },
+                        sort_keys=True,
+                    )
+                    conn.execute(
+                        """
+                        INSERT OR IGNORE INTO SESSION_EVENTS (
+                            id, session_id, transition_idempotency_key, event_type, actor,
+                            structured_payload_json, transcript_text_nullable,
+                            created_at_utc, transcript_expires_at_utc
+                        ) VALUES (?, ?, ?, 'SESSION_END', 'SYSTEM', ?, NULL, ?, NULL);
+                        """,
+                        (
+                            f"evt-{uuid4()}",
+                            session_id,
+                            completion_idem_key,
+                            payload_json,
+                            recorded_iso,
+                        ),
+                    )
+
+                updated_session_row = conn.execute(
+                    """
+                    SELECT id, child_id, routine_id, trigger_door_event_id, arrival_status,
+                           fsm_state, current_step_id, completion_idempotency_key,
+                           started_at_utc, ended_at_utc
+                    FROM SESSIONS
+                    WHERE id = ?;
+                    """,
+                    (session_id,),
+                ).fetchone()
+                inserted_step_row = conn.execute(
+                    """
+                    SELECT id, session_id, step_id, transition_idempotency_key,
+                           verification_status, reason, completed_at_utc
+                    FROM SESSION_STEP_STATES
+                    WHERE id = ?;
+                    """,
+                    (state_id,),
+                ).fetchone()
+                self._commit(conn, "record_step_outcome")
+            except PersistenceError:
+                with suppress(Exception):
+                    if conn.in_transaction:
+                        conn.rollback()
+                raise
+            except Exception as exc:
+                with suppress(Exception):
+                    if conn.in_transaction:
+                        conn.rollback()
+                raise PersistenceError(
+                    f"Failed to record step outcome: {exc}",
+                    error_code="DB_WRITE_FAILED",
+                ) from exc
+            finally:
+                conn.close()
+
+        assert updated_session_row is not None
+        assert inserted_step_row is not None
+        return StepOutcomePersistResult(
+            session=self._row_to_session(updated_session_row),
+            step_state=self._row_to_step_state(inserted_step_row),
+            next_step=next_step,
+            inserted=True,
+            session_completed=session_completed,
+        )
+
+    def list_routines(self) -> list[tuple[RoutineRecord, list[TaskStepRecord]]]:
+        """List all persisted routines paired with their ordered TASK_STEPS."""
+        conn = self._open_conn(readonly=True)
+        try:
+            routine_rows = conn.execute(
+                """
+                SELECT id, child_id, name, weekday_mask, window_start_local,
+                       window_end_local, cutoff_local, active
+                FROM ROUTINES
+                ORDER BY id ASC;
+                """
+            ).fetchall()
+            results: list[tuple[RoutineRecord, list[TaskStepRecord]]] = []
+            for r_row in routine_rows:
+                routine = RoutineRecord(
+                    id=str(r_row[0]),
+                    child_id=str(r_row[1]),
+                    name=str(r_row[2]),
+                    weekday_mask=int(r_row[3]),
+                    window_start_local=str(r_row[4]),
+                    window_end_local=str(r_row[5]),
+                    cutoff_local=str(r_row[6]),
+                    active=bool(int(r_row[7])),
+                )
+                step_rows = conn.execute(
+                    """
+                    SELECT id, routine_id, step_order, title, prompt_template,
+                           verification_mode, is_blocking, reminder_interval_sec, max_reminders,
+                           sensor_id, expected_sensor_event, established_physical_fact
+                    FROM TASK_STEPS
+                    WHERE routine_id = ?
+                    ORDER BY step_order ASC;
+                    """,
+                    (routine.id,),
+                ).fetchall()
+                results.append((routine, [self._row_to_step(row) for row in step_rows]))
+            return results
+        finally:
+            conn.close()
+
+    def upsert_routine_step(
+        self,
+        *,
+        routine_id: str,
+        step_id: str,
+        step_order: int,
+        title: str,
+        prompt_template: str,
+        verification_mode: VerificationStatus,
+        is_blocking: bool = False,
+        reminder_interval_sec: int = 180,
+        max_reminders: int = 3,
+        sensor_id: str | None = None,
+        expected_sensor_event: str | None = None,
+        established_physical_fact: str | None = None,
+        actor_id: str = "system",
+        actor_role: Role = Role.ADMIN_PARENT,
+        source_ip: str = "127.0.0.1",
+    ) -> TaskStepRecord:
+        """Create or update a TASK_STEPS row enforcing strict SENSOR_VERIFIED mapping rules."""
+        if verification_mode == VerificationStatus.SENSOR_VERIFIED and (
+            not (sensor_id or "").strip()
+            or not (expected_sensor_event or "").strip()
+            or not (established_physical_fact or "").strip()
+        ):
+                raise ValueError(
+                    "SENSOR_VERIFIED step requires non-empty sensor_id, "
+                    "expected_sensor_event, and established_physical_fact"
+                )
+        now_iso = _utc_iso(datetime.now(tz=UTC))
+        idem_key = build_transition_idempotency_key(
+            routine_id,
+            step_id,
+            "ROUTINE_STEP_UPSERT",
+            now_iso,
+        )
+        with self._writer_coordinator.acquire():
+            conn = self._open_conn(readonly=False)
+            try:
+                conn.execute("BEGIN IMMEDIATE;")
+                routine_exists = conn.execute(
+                    "SELECT 1 FROM ROUTINES WHERE id = ?;",
+                    (routine_id,),
+                ).fetchone()
+                if routine_exists is None:
+                    raise InvalidSessionTransitionError(f"Routine not found: {routine_id}")
+                conn.execute(
+                    """
+                    INSERT INTO TASK_STEPS (
+                        id, routine_id, step_order, title, prompt_template,
+                        verification_mode, sensor_id, expected_sensor_event,
+                        established_physical_fact, is_blocking,
+                        reminder_interval_sec, max_reminders
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(id) DO UPDATE SET
+                        step_order = excluded.step_order,
+                        title = excluded.title,
+                        prompt_template = excluded.prompt_template,
+                        verification_mode = excluded.verification_mode,
+                        sensor_id = excluded.sensor_id,
+                        expected_sensor_event = excluded.expected_sensor_event,
+                        established_physical_fact = excluded.established_physical_fact,
+                        is_blocking = excluded.is_blocking,
+                        reminder_interval_sec = excluded.reminder_interval_sec,
+                        max_reminders = excluded.max_reminders;
+                    """,
+                    (
+                        step_id,
+                        routine_id,
+                        step_order,
+                        title.strip(),
+                        prompt_template.strip(),
+                        verification_mode.value,
+                        sensor_id.strip() if sensor_id else None,
+                        expected_sensor_event.strip() if expected_sensor_event else None,
+                        established_physical_fact.strip() if established_physical_fact else None,
+                        1 if is_blocking else 0,
+                        reminder_interval_sec,
+                        max_reminders,
+                    ),
+                )
+                conn.execute(
+                    """
+                    INSERT INTO AUDIT_LOGS (
+                        event_id, transition_idempotency_key, timestamp_utc,
+                        actor_id, actor_role, source_ip, action, target_id,
+                        before_state_json, after_state_json, outcome
+                    ) VALUES (?, ?, ?, ?, ?, ?, 'ROUTINE_STEP_UPSERT', ?, '{}', ?, 'OK');
+                    """,
+                    (
+                        f"evt-{uuid4()}",
+                        idem_key,
+                        now_iso,
+                        actor_id,
+                        actor_role.value,
+                        source_ip,
+                        step_id,
+                        json.dumps(
+                            {
+                                "routine_id": routine_id,
+                                "verification_mode": verification_mode.value,
+                                "step_order": step_order,
+                            },
+                            sort_keys=True,
+                        ),
+                    ),
+                )
+                row = conn.execute(
+                    """
+                    SELECT id, routine_id, step_order, title, prompt_template,
+                           verification_mode, is_blocking, reminder_interval_sec, max_reminders,
+                           sensor_id, expected_sensor_event, established_physical_fact
+                    FROM TASK_STEPS
+                    WHERE id = ?;
+                    """,
+                    (step_id,),
+                ).fetchone()
+                self._commit(conn, "upsert_routine_step")
+            except PersistenceError:
+                with suppress(Exception):
+                    if conn.in_transaction:
+                        conn.rollback()
+                raise
+            except Exception as exc:
+                with suppress(Exception):
+                    if conn.in_transaction:
+                        conn.rollback()
+                raise PersistenceError(
+                    f"Failed to upsert routine step: {exc}",
+                    error_code="DB_WRITE_FAILED",
+                ) from exc
+            finally:
+                conn.close()
+        assert row is not None
+        return self._row_to_step(row)
+
+    def override_step_by_parent(
+        self,
+        *,
+        session_id: str,
+        step_id: str,
+        verification_status: VerificationStatus,
+        reason: str,
+        actor_id: str,
+        actor_role: Role,
+        source_ip: str = "127.0.0.1",
+        recorded_at_utc: datetime | None = None,
+    ) -> StepOutcomePersistResult:
+        """Allow an authorized parent/caregiver to set PARENT_VERIFIED or UNVERIFIED on a step."""
+        if verification_status not in (
+            VerificationStatus.PARENT_VERIFIED,
+            VerificationStatus.UNVERIFIED,
+        ):
+            raise ValueError(
+                "Parent override only supports PARENT_VERIFIED or UNVERIFIED"
+            )
+        ts = recorded_at_utc or datetime.now(tz=UTC)
+        recorded_iso = _utc_iso(ts)
+        idem_key = build_transition_idempotency_key(
+            session_id,
+            step_id,
+            f"PARENT_OVERRIDE_{verification_status.value}",
+            recorded_iso,
+        )
+        with self._writer_coordinator.acquire():
+            conn = self._open_conn(readonly=False)
+            try:
+                conn.execute("BEGIN IMMEDIATE;")
+                session_row = conn.execute(
+                    """
+                    SELECT id, child_id, routine_id, trigger_door_event_id, arrival_status,
+                           fsm_state, current_step_id, completion_idempotency_key,
+                           started_at_utc, ended_at_utc
+                    FROM SESSIONS
+                    WHERE id = ?;
+                    """,
+                    (session_id,),
+                ).fetchone()
+                if session_row is None:
+                    raise InvalidSessionTransitionError(f"Session not found: {session_id}")
+                session = self._row_to_session(session_row)
+                if session.ended_at_utc is not None:
+                    raise InvalidSessionTransitionError(
+                        "Cannot override steps on an ended session"
+                    )
+
+                existing_row = conn.execute(
+                    """
+                    SELECT id, session_id, step_id, transition_idempotency_key,
+                           verification_status, reason, completed_at_utc
+                    FROM SESSION_STEP_STATES
+                    WHERE session_id = ? AND step_id = ?;
+                    """,
+                    (session_id, step_id),
+                ).fetchone()
+                if existing_row is not None:
+                    state_id = str(existing_row[0])
+                    before_status = str(existing_row[4])
+                    conn.execute(
+                        """
+                        UPDATE SESSION_STEP_STATES
+                        SET verification_status = ?, reason = ?, completed_at_utc = ?
+                        WHERE id = ?;
+                        """,
+                        (verification_status.value, reason, recorded_iso, state_id),
+                    )
+                    inserted = False
+                else:
+                    state_id = f"step-{uuid4()}"
+                    before_status = "PENDING"
+                    conn.execute(
+                        """
+                        INSERT INTO SESSION_STEP_STATES (
+                            id, session_id, step_id, transition_idempotency_key,
+                            verification_status, reason, completed_at_utc
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?);
+                        """,
+                        (
+                            state_id,
+                            session_id,
+                            step_id,
+                            idem_key,
+                            verification_status.value,
+                            reason,
+                            recorded_iso,
+                        ),
+                    )
+                    inserted = True
+
+                next_row = conn.execute(
+                    """
+                    SELECT ts.id, ts.routine_id, ts.step_order, ts.title, ts.prompt_template,
+                           ts.verification_mode, ts.is_blocking, ts.reminder_interval_sec,
+                           ts.max_reminders, ts.sensor_id, ts.expected_sensor_event,
+                           ts.established_physical_fact
+                    FROM TASK_STEPS AS ts
+                    LEFT JOIN SESSION_STEP_STATES AS sss
+                        ON sss.session_id = ? AND sss.step_id = ts.id
+                    WHERE ts.routine_id = ? AND sss.id IS NULL
+                    ORDER BY ts.step_order ASC
+                    LIMIT 1;
+                    """,
+                    (session_id, session.routine_id),
+                ).fetchone()
+                next_step = self._row_to_step(next_row) if next_row is not None else None
+                session_completed = next_step is None and session.current_step_id == step_id
+
+                if session.current_step_id == step_id:
+                    if next_step is not None:
+                        conn.execute(
+                            "UPDATE SESSIONS SET current_step_id = ? WHERE id = ?;",
+                            (next_step.id, session_id),
+                        )
+                    else:
+                        completion_idem = build_transition_idempotency_key(
+                            session_id, step_id, "SESSION_COMPLETE", recorded_iso
+                        )
+                        conn.execute(
+                            """
+                            UPDATE SESSIONS
+                            SET fsm_state = ?, current_step_id = NULL, ended_at_utc = ?,
+                                completion_idempotency_key = ?
+                            WHERE id = ?;
+                            """,
+                            (
+                                FsmState.SESSION_COMPLETE.value,
+                                recorded_iso,
+                                completion_idem,
+                                session_id,
+                            ),
+                        )
+
+                conn.execute(
+                    """
+                    INSERT INTO AUDIT_LOGS (
+                        event_id, transition_idempotency_key, timestamp_utc,
+                        actor_id, actor_role, source_ip, action, target_id,
+                        before_state_json, after_state_json, outcome
+                    ) VALUES (?, ?, ?, ?, ?, ?, 'STEP_PARENT_OVERRIDE', ?, ?, ?, 'OK');
+                    """,
+                    (
+                        f"evt-{uuid4()}",
+                        idem_key,
+                        recorded_iso,
+                        actor_id,
+                        actor_role.value,
+                        source_ip,
+                        step_id,
+                        json.dumps({"verification_status": before_status}),
+                        json.dumps(
+                            {
+                                "session_id": session_id,
+                                "verification_status": verification_status.value,
+                                "reason": reason,
+                            },
+                            sort_keys=True,
+                        ),
+                    ),
+                )
+
+                updated_session_row = conn.execute(
+                    """
+                    SELECT id, child_id, routine_id, trigger_door_event_id, arrival_status,
+                           fsm_state, current_step_id, completion_idempotency_key,
+                           started_at_utc, ended_at_utc
+                    FROM SESSIONS WHERE id = ?;
+                    """,
+                    (session_id,),
+                ).fetchone()
+                updated_step_row = conn.execute(
+                    """
+                    SELECT id, session_id, step_id, transition_idempotency_key,
+                           verification_status, reason, completed_at_utc
+                    FROM SESSION_STEP_STATES WHERE id = ?;
+                    """,
+                    (state_id,),
+                ).fetchone()
+                self._commit(conn, "override_step_by_parent")
+            except PersistenceError:
+                with suppress(Exception):
+                    if conn.in_transaction:
+                        conn.rollback()
+                raise
+            except Exception as exc:
+                with suppress(Exception):
+                    if conn.in_transaction:
+                        conn.rollback()
+                raise PersistenceError(
+                    f"Failed to override step: {exc}",
+                    error_code="DB_WRITE_FAILED",
+                ) from exc
+            finally:
+                conn.close()
+
+        assert updated_session_row is not None and updated_step_row is not None
+        return StepOutcomePersistResult(
+            session=self._row_to_session(updated_session_row),
+            step_state=self._row_to_step_state(updated_step_row),
+            next_step=next_step,
+            inserted=inserted,
+            session_completed=session_completed,
+        )
+
+    def set_parent_paused(
+        self,
+        *,
+        session_id: str,
+        paused: bool,
+        actor_id: str,
+        actor_role: Role,
+        source_ip: str = "127.0.0.1",
+    ) -> SessionRecord:
+        """Pause or resume routine monitoring atomically via PARENT_PAUSED."""
+        now_iso = _utc_iso(datetime.now(tz=UTC))
+        action = "SESSION_PARENT_PAUSE" if paused else "SESSION_PARENT_RESUME"
+        idem_key = build_transition_idempotency_key(session_id, None, action, now_iso)
+        with self._writer_coordinator.acquire():
+            conn = self._open_conn(readonly=False)
+            try:
+                conn.execute("BEGIN IMMEDIATE;")
+                row = conn.execute(
+                    """
+                    SELECT id, child_id, routine_id, trigger_door_event_id, arrival_status,
+                           fsm_state, current_step_id, completion_idempotency_key,
+                           started_at_utc, ended_at_utc
+                    FROM SESSIONS WHERE id = ?;
+                    """,
+                    (session_id,),
+                ).fetchone()
+                if row is None:
+                    raise InvalidSessionTransitionError(f"Session not found: {session_id}")
+                session = self._row_to_session(row)
+                if session.ended_at_utc is not None:
+                    raise InvalidSessionTransitionError("Session has already ended")
+                if paused:
+                    if session.fsm_state == FsmState.EMERGENCY_ACTIVE:
+                        raise InvalidSessionTransitionError("Cannot parent-pause during emergency")
+                    target_fsm = FsmState.PARENT_PAUSED
+                else:
+                    if session.fsm_state != FsmState.PARENT_PAUSED:
+                        raise InvalidSessionTransitionError(
+                            f"Cannot resume from {session.fsm_state.value}"
+                        )
+                    target_fsm = FsmState.SESSION_ACTIVE
+
+                conn.execute(
+                    "UPDATE SESSIONS SET fsm_state = ? WHERE id = ?;",
+                    (target_fsm.value, session_id),
+                )
+                conn.execute(
+                    """
+                    INSERT INTO AUDIT_LOGS (
+                        event_id, transition_idempotency_key, timestamp_utc,
+                        actor_id, actor_role, source_ip, action, target_id,
+                        before_state_json, after_state_json, outcome
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'OK');
+                    """,
+                    (
+                        f"evt-{uuid4()}",
+                        idem_key,
+                        now_iso,
+                        actor_id,
+                        actor_role.value,
+                        source_ip,
+                        action,
+                        session_id,
+                        json.dumps({"fsm_state": session.fsm_state.value}),
+                        json.dumps({"fsm_state": target_fsm.value}),
+                    ),
+                )
+                updated_row = conn.execute(
+                    """
+                    SELECT id, child_id, routine_id, trigger_door_event_id, arrival_status,
+                           fsm_state, current_step_id, completion_idempotency_key,
+                           started_at_utc, ended_at_utc
+                    FROM SESSIONS WHERE id = ?;
+                    """,
+                    (session_id,),
+                ).fetchone()
+                self._commit(conn, "set_parent_paused")
+            except PersistenceError:
+                with suppress(Exception):
+                    if conn.in_transaction:
+                        conn.rollback()
+                raise
+            except Exception as exc:
+                with suppress(Exception):
+                    if conn.in_transaction:
+                        conn.rollback()
+                raise PersistenceError(
+                    f"Failed to toggle parent pause: {exc}",
+                    error_code="DB_WRITE_FAILED",
+                ) from exc
+            finally:
+                conn.close()
+        assert updated_row is not None
+        return self._row_to_session(updated_row)
+
+    def transition_fsm_state(
+        self,
+        *,
+        session_id: str,
+        target_state: FsmState,
+        reason: str = "fsm_transition",
+    ) -> SessionRecord:
+        """Transition an open session across any canonical non-terminal FSM state."""
+        allowed = {
+            FsmState.SESSION_ACTIVE,
+            FsmState.TASK_PROMPTING,
+            FsmState.AWAITING_COMPLETION,
+            FsmState.REMINDER_COOLDOWN,
+            FsmState.STEP_RESOLVED,
+            FsmState.STEP_CANNOT_COMPLETE,
+            FsmState.ESCALATED_UNVERIFIED,
+            FsmState.PARENT_PAUSED,
+        }
+        if target_state not in allowed:
+            raise InvalidSessionTransitionError(
+                f"Cannot transition directly to {target_state.value} via transition_fsm_state"
+            )
+        now_iso = _utc_iso(datetime.now(tz=UTC))
+        idem_key = build_transition_idempotency_key(
+            session_id,
+            None,
+            f"FSM_{target_state.value}",
+            now_iso,
+        )
+        with self._writer_coordinator.acquire():
+            conn = self._open_conn(readonly=False)
+            try:
+                conn.execute("BEGIN IMMEDIATE;")
+                row = conn.execute(
+                    """
+                    SELECT id, child_id, routine_id, trigger_door_event_id, arrival_status,
+                           fsm_state, current_step_id, completion_idempotency_key,
+                           started_at_utc, ended_at_utc
+                    FROM SESSIONS WHERE id = ?;
+                    """,
+                    (session_id,),
+                ).fetchone()
+                if row is None:
+                    raise InvalidSessionTransitionError(f"Session not found: {session_id}")
+                session = self._row_to_session(row)
+                if session.ended_at_utc is not None:
+                    raise InvalidSessionTransitionError("Session has already ended")
+                if session.arrival_status not in (
+                    ArrivalStatus.CHILD_SELF_CONFIRMED,
+                    ArrivalStatus.PARENT_CONFIRMED,
+                ):
+                    raise InvalidSessionTransitionError(
+                        "Cannot transition routine FSM prior to arrival confirmation"
+                    )
+                conn.execute(
+                    "UPDATE SESSIONS SET fsm_state = ? WHERE id = ?;",
+                    (target_state.value, session_id),
+                )
+                conn.execute(
+                    """
+                    INSERT OR IGNORE INTO SESSION_EVENTS (
+                        id, session_id, transition_idempotency_key, event_type, actor,
+                        structured_payload_json, transcript_text_nullable,
+                        created_at_utc, transcript_expires_at_utc
+                    ) VALUES (?, ?, ?, 'ARRIVAL_PROMPT', 'SYSTEM', ?, NULL, ?, NULL);
+                    """,
+                    (
+                        f"evt-{uuid4()}",
+                        session_id,
+                        idem_key,
+                        json.dumps({"fsm_state": target_state.value, "reason": reason}),
+                        now_iso,
+                    ),
+                )
+                updated = conn.execute(
+                    """
+                    SELECT id, child_id, routine_id, trigger_door_event_id, arrival_status,
+                           fsm_state, current_step_id, completion_idempotency_key,
+                           started_at_utc, ended_at_utc
+                    FROM SESSIONS WHERE id = ?;
+                    """,
+                    (session_id,),
+                ).fetchone()
+                self._commit(conn, "transition_fsm_state")
+            except PersistenceError:
+                with suppress(Exception):
+                    if conn.in_transaction:
+                        conn.rollback()
+                raise
+            except Exception as exc:
+                with suppress(Exception):
+                    if conn.in_transaction:
+                        conn.rollback()
+                raise PersistenceError(
+                    f"Failed to transition FSM state: {exc}",
+                    error_code="DB_WRITE_FAILED",
+                ) from exc
+            finally:
+                conn.close()
+        assert updated is not None
+        return self._row_to_session(updated)
+
+    def record_verified_step_outcome(
+        self,
+        *,
+        session_id: str,
+        step_id: str,
+        verification_status: VerificationStatus,
+        reason: str,
+        origin_key: str,
+        recorded_at_utc: datetime,
+        established_physical_fact: str | None = None,
+    ) -> StepOutcomePersistResult:
+        """Record any of the 5 verification categories and advance session deterministically."""
+        if verification_status == VerificationStatus.SENSOR_VERIFIED and not (
+            established_physical_fact or ""
+        ).strip():
+            raise ValueError(
+                "SENSOR_VERIFIED outcome requires explicit established_physical_fact"
+            )
+        recorded_iso = _utc_iso(recorded_at_utc)
+        idem_key = build_transition_idempotency_key(
+            session_id,
+            step_id,
+            f"VERIFIED_{verification_status.value}",
+            origin_key,
+        )
+        with self._writer_coordinator.acquire():
+            conn = self._open_conn(readonly=False)
+            try:
+                conn.execute("BEGIN IMMEDIATE;")
+                session_row = conn.execute(
+                    """
+                    SELECT id, child_id, routine_id, trigger_door_event_id, arrival_status,
+                           fsm_state, current_step_id, completion_idempotency_key,
+                           started_at_utc, ended_at_utc
+                    FROM SESSIONS WHERE id = ?;
+                    """,
+                    (session_id,),
+                ).fetchone()
+                if session_row is None:
+                    raise InvalidSessionTransitionError(f"Session not found: {session_id}")
+                session = self._row_to_session(session_row)
+                if session.ended_at_utc is not None or session.fsm_state not in (
+                    FsmState.SESSION_ACTIVE,
+                    FsmState.TASK_PROMPTING,
+                    FsmState.AWAITING_COMPLETION,
+                    FsmState.REMINDER_COOLDOWN,
+                    FsmState.STEP_RESOLVED,
+                    FsmState.STEP_CANNOT_COMPLETE,
+                    FsmState.ESCALATED_UNVERIFIED,
+                ):
+                    raise InvalidSessionTransitionError(
+                        f"Cannot record step outcome in FSM state {session.fsm_state.value}"
+                    )
+                if session.current_step_id != step_id:
+                    raise InvalidSessionTransitionError(
+                        f"Expected current step {session.current_step_id!r}, got {step_id!r}"
+                    )
+
+                state_id = f"step-{uuid4()}"
+                conn.execute(
+                    """
+                    INSERT INTO SESSION_STEP_STATES (
+                        id, session_id, step_id, transition_idempotency_key,
+                        verification_status, reason, completed_at_utc
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?);
+                    """,
+                    (
+                        state_id,
+                        session_id,
+                        step_id,
+                        idem_key,
+                        verification_status.value,
+                        reason,
+                        recorded_iso,
+                    ),
+                )
+                next_row = conn.execute(
+                    """
+                    SELECT ts.id, ts.routine_id, ts.step_order, ts.title, ts.prompt_template,
+                           ts.verification_mode, ts.is_blocking, ts.reminder_interval_sec,
+                           ts.max_reminders, ts.sensor_id, ts.expected_sensor_event,
+                           ts.established_physical_fact
+                    FROM TASK_STEPS AS ts
+                    LEFT JOIN SESSION_STEP_STATES AS sss
+                        ON sss.session_id = ? AND sss.step_id = ts.id
+                    WHERE ts.routine_id = ? AND sss.id IS NULL
+                    ORDER BY ts.step_order ASC
+                    LIMIT 1;
+                    """,
+                    (session_id, session.routine_id),
+                ).fetchone()
+                next_step = self._row_to_step(next_row) if next_row is not None else None
+                session_completed = next_step is None
+
+                if next_step is not None:
+                    conn.execute(
+                        "UPDATE SESSIONS SET current_step_id = ?, fsm_state = ? WHERE id = ?;",
+                        (next_step.id, FsmState.SESSION_ACTIVE.value, session_id),
+                    )
+                else:
+                    comp_idem = build_transition_idempotency_key(
+                        session_id, step_id, "SESSION_COMPLETE", origin_key
+                    )
+                    conn.execute(
+                        """
+                        UPDATE SESSIONS
+                        SET fsm_state = ?, current_step_id = NULL, ended_at_utc = ?,
+                            completion_idempotency_key = ?
+                        WHERE id = ?;
+                        """,
+                        (FsmState.SESSION_COMPLETE.value, recorded_iso, comp_idem, session_id),
+                    )
+                updated_session_row = conn.execute(
+                    """
+                    SELECT id, child_id, routine_id, trigger_door_event_id, arrival_status,
+                           fsm_state, current_step_id, completion_idempotency_key,
+                           started_at_utc, ended_at_utc
+                    FROM SESSIONS WHERE id = ?;
+                    """,
+                    (session_id,),
+                ).fetchone()
+                inserted_step_row = conn.execute(
+                    """
+                    SELECT id, session_id, step_id, transition_idempotency_key,
+                           verification_status, reason, completed_at_utc
+                    FROM SESSION_STEP_STATES WHERE id = ?;
+                    """,
+                    (state_id,),
+                ).fetchone()
+                self._commit(conn, "record_verified_step_outcome")
+            except PersistenceError:
+                with suppress(Exception):
+                    if conn.in_transaction:
+                        conn.rollback()
+                raise
+            except Exception as exc:
+                with suppress(Exception):
+                    if conn.in_transaction:
+                        conn.rollback()
+                raise PersistenceError(
+                    f"Failed to record verified step outcome: {exc}",
+                    error_code="DB_WRITE_FAILED",
+                ) from exc
+            finally:
+                conn.close()
+        assert updated_session_row is not None and inserted_step_row is not None
+        return StepOutcomePersistResult(
+            session=self._row_to_session(updated_session_row),
+            step_state=self._row_to_step_state(inserted_step_row),
+            next_step=next_step,
+            inserted=True,
+            session_completed=session_completed,
+        )

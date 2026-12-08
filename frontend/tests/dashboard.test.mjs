@@ -1,0 +1,1266 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import {
+  createSingleFlightRunner,
+  isSnapshotStale,
+} from "../node_modules/.tmp-test-dist/actionGuard.js";
+import { HomeguardDemoApiClient, HomeguardParentApiClient } from "../node_modules/.tmp-test-dist/api.js";
+import { ClockPanel } from "../node_modules/.tmp-test-dist/ClockPanel.js";
+import { formatClockParts } from "../node_modules/.tmp-test-dist/formatters.js";
+import { buildQrSvgPath, encodeQrMatrix } from "../node_modules/.tmp-test-dist/qrCode.js";
+import { DashboardView } from "../node_modules/.tmp-test-dist/DashboardView.js";
+import {
+  ParentPortalView,
+  formatVerificationBadge,
+} from "../node_modules/.tmp-test-dist/ParentPortalView.js";
+import { HomeView } from "../node_modules/.tmp-test-dist/HomeView.js";
+import { RoutineView } from "../node_modules/.tmp-test-dist/RoutineView.js";
+import { SafetyView } from "../node_modules/.tmp-test-dist/SafetyView.js";
+import { ActivityView } from "../node_modules/.tmp-test-dist/ActivityView.js";
+import {
+  RemoveMemberConfirmDialog,
+  SettingsView,
+} from "../node_modules/.tmp-test-dist/SettingsView.js";
+import { DiagnosticsView } from "../node_modules/.tmp-test-dist/DiagnosticsView.js";
+import { SignInView } from "../node_modules/.tmp-test-dist/SignInView.js";
+
+const NOOP_ACTIONS = {
+  onSimulateDoorOpen: () => {},
+  onResetCooldown: () => {},
+  onConfirmChild: () => {},
+  onDismissArrival: () => {},
+  onCompleteTask: () => {},
+  onRequestHelp: () => {},
+  onResolveHelp: () => {},
+  onEscalateHelp: () => {},
+  onTriggerEmergency: () => {},
+  onAcknowledgeEmergency: () => {},
+  onRefresh: () => {},
+};
+
+function makeSnapshot(overrides = {}) {
+  return {
+    fetchedAtIso: "2026-12-07T04:00:00.000Z",
+    door: {
+      adapter_id: "simulator-door-1",
+      door_id: "front_door",
+      door_state: "OPEN",
+      health_state: "HEALTHY",
+      connected: true,
+      last_heartbeat_utc: "2026-12-07T04:00:00Z",
+      active_session_cooldown: true,
+      latest_door_event: {
+        event_id: "evt-1",
+        external_event_id: "demo-open-1",
+        event_type: "DOOR_OPENED",
+        occurred_at_utc: "2026-12-07T04:00:00Z",
+        disposition: "EMITTED",
+      },
+    },
+    session: {
+      fsm_state: "SESSION_ACTIVE",
+      arrival_status: "CHILD_SELF_CONFIRMED",
+      identity_verified: false,
+      degraded_mode: false,
+      degraded_error_code: null,
+      session_id: "sess-123",
+      current_step_id: "step-demo-2",
+      current_step_title: "Wash your hands",
+      current_prompt: "Step 2: Please wash your hands.",
+      completed_steps: [
+        {
+          step_id: "step-demo-1",
+          verification_status: "CHILD_REPORTED",
+          reason: "child_reported_via_simulator",
+          completed_at_utc: "2026-12-07T04:01:00Z",
+        },
+      ],
+      total_steps: 3,
+      routine_state: "active",
+      routine_steps: [
+        {
+          step_id: "step-demo-1",
+          step_order: 1,
+          title: "Put your backpack in its place",
+          prompt_template: "Step 1: Please put your backpack in its place.",
+          status: "completed",
+          verification_status: "CHILD_REPORTED",
+          completed_at_utc: "2026-12-07T04:01:00Z",
+        },
+        {
+          step_id: "step-demo-2",
+          step_order: 2,
+          title: "Wash your hands",
+          prompt_template: "Step 2: Please wash your hands.",
+          status: "active",
+          verification_status: null,
+          completed_at_utc: null,
+        },
+        {
+          step_id: "step-demo-3",
+          step_order: 3,
+          title: "Drink some water",
+          prompt_template: "Step 3: Please drink some water.",
+          status: "pending",
+          verification_status: null,
+          completed_at_utc: null,
+        },
+      ],
+    },
+    safety: {
+      fsm_state: "SESSION_ACTIVE",
+      help_active: false,
+      help_escalated: false,
+      degraded_mode: false,
+      storage_unavailable: false,
+      emergency: {
+        active: false,
+        fsm_state: "SESSION_ACTIVE",
+        preempted_from_state: null,
+        session_id: null,
+        alarm_silenced: false,
+        acknowledged_by: null,
+        storage_unavailable: false,
+        durable_persisted: false,
+        alert_id: null,
+        trigger_source: null,
+        physical_hold_duration_ms: null,
+        response_prompt: null,
+      },
+      last_prompt: {
+        clip_id: "step-demo-2",
+        message: "Step 2: Please wash your hands.",
+        degraded: false,
+        playback_mode: "STATIC_PRECACHED",
+      },
+      played_prompts: [
+        {
+          clip_id: "arrival_greeting_v1",
+          message: "Hi! Welcome home.",
+          degraded: false,
+          playback_mode: "STATIC_PRECACHED",
+        },
+        {
+          clip_id: "step-demo-2",
+          message: "Step 2: Please wash your hands.",
+          degraded: false,
+          playback_mode: "STATIC_PRECACHED",
+        },
+      ],
+      supported_emergency_preemption_states: ["IDLE", "SESSION_ACTIVE"],
+      unsupported_mvp_states: ["TASK_PROMPTING"],
+    },
+    ...overrides,
+  };
+}
+
+test("dashboard renders arrival UNVERIFIED ID, 3 tasks with CHILD_REPORTED, and simulated audio", () => {
+  const html = renderToStaticMarkup(
+    createElement(DashboardView, {
+      snapshot: makeSnapshot(),
+      connectionStatus: "connected",
+      connectionError: null,
+      actionBusy: false,
+      actionFeedback: null,
+      actionError: null,
+      actions: NOOP_ACTIONS,
+    }),
+  );
+
+  assert.match(html, /API: CONNECTED/);
+  assert.match(html, /CHILD_SELF_CONFIRMED \(UNVERIFIED ID\)/);
+  assert.match(html, /Put your backpack in its place/);
+  assert.match(html, /Wash your hands/);
+  assert.match(html, /Drink some water/);
+  assert.match(html, /CHILD_REPORTED/);
+  assert.match(html, /Self-reported only — NOT sensor verified/);
+  assert.match(html, /SIMULATED \(No Speaker Hardware\)/);
+  assert.match(html, /DOOR_OPENED/);
+});
+
+test("dashboard displays EMERGENCY_ACTIVE warning and keeps emergency active after acknowledgement", () => {
+  const snapshot = makeSnapshot();
+  snapshot.session.fsm_state = "EMERGENCY_ACTIVE";
+  snapshot.session.routine_state = "halted";
+  snapshot.safety.fsm_state = "EMERGENCY_ACTIVE";
+  snapshot.safety.emergency = {
+    active: true,
+    fsm_state: "EMERGENCY_ACTIVE",
+    preempted_from_state: "SESSION_ACTIVE",
+    session_id: "sess-123",
+    alarm_silenced: true,
+    acknowledged_by: "parent-demo-1",
+    storage_unavailable: false,
+    durable_persisted: true,
+    alert_id: "alert-1",
+    trigger_source: "LONG_PRESS_EMERGENCY",
+    physical_hold_duration_ms: 3100,
+    response_prompt: {
+      clip_id: "emergency_active_v1",
+      message: "Stop tasks right now.",
+      degraded: false,
+      playback_mode: "STATIC_PRECACHED",
+    },
+  };
+
+  const html = renderToStaticMarkup(
+    createElement(DashboardView, {
+      snapshot,
+      connectionStatus: "connected",
+      connectionError: null,
+      actionBusy: false,
+      actionFeedback: null,
+      actionError: null,
+      actions: NOOP_ACTIONS,
+    }),
+  );
+
+  assert.match(html, /EMERGENCY_ACTIVE — Immediate Parent Attention Required/);
+  assert.match(html, /Alarm Silenced \(RAM Only\) — Emergency Remains Active/);
+  assert.doesNotMatch(html, /Clear \(Not Active\)/);
+});
+
+test("dashboard renders API disconnection and recovery without crashing", () => {
+  const disconnectedHtml = renderToStaticMarkup(
+    createElement(DashboardView, {
+      snapshot: null,
+      connectionStatus: "disconnected",
+      connectionError: "fetch failed",
+      actionBusy: false,
+      actionFeedback: null,
+      actionError: null,
+      actions: NOOP_ACTIONS,
+    }),
+  );
+  assert.match(disconnectedHtml, /API: DISCONNECTED/);
+  assert.match(disconnectedHtml, /Backend Disconnected:/);
+
+  const recoveredHtml = renderToStaticMarkup(
+    createElement(DashboardView, {
+      snapshot: makeSnapshot(),
+      connectionStatus: "connected",
+      connectionError: null,
+      actionBusy: false,
+      actionFeedback: null,
+      actionError: null,
+      actions: NOOP_ACTIONS,
+    }),
+  );
+  assert.match(recoveredHtml, /API: CONNECTED/);
+  assert.doesNotMatch(recoveredHtml, /Backend Disconnected:/);
+});
+
+test("simulator API client invokes exact backend dev endpoints", async () => {
+  const calls = [];
+  const client = new HomeguardDemoApiClient(async (input, init) => {
+    calls.push({ url: input, method: init?.method ?? "GET" });
+    return new Response(JSON.stringify({ ok: true }), {
+      status: 200,
+      headers: { "Content-Type": "application/json" },
+    });
+  });
+
+  await client.simulateDoorOpen();
+  await client.confirmArrivalChild();
+  await client.dismissArrival();
+  await client.completeCurrentTask();
+  await client.requestHelp();
+  await client.resolveHelp();
+  await client.escalateHelp();
+  await client.triggerEmergency();
+  await client.acknowledgeEmergency();
+
+  assert.deepEqual(calls, [
+    { url: "/dev/simulator/door/event", method: "POST" },
+    { url: "/dev/simulator/arrival/confirm-child", method: "POST" },
+    { url: "/dev/simulator/arrival/dismiss", method: "POST" },
+    { url: "/dev/simulator/session/complete-task", method: "POST" },
+    { url: "/dev/simulator/safety/help", method: "POST" },
+    { url: "/dev/simulator/safety/help/resolve", method: "POST" },
+    { url: "/dev/simulator/safety/help/escalate", method: "POST" },
+    { url: "/dev/simulator/safety/emergency", method: "POST" },
+    { url: "/dev/simulator/safety/emergency/acknowledge", method: "POST" },
+  ]);
+});
+
+test("parent portal renders 5-category badges, storage-fault lock, and 3-gate recovery", () => {
+  assert.equal(
+    formatVerificationBadge({
+      step_id: "s1",
+      step_order: 1,
+      title: "Hang Backpack",
+      verification_mode: "SENSOR_VERIFIED",
+      verification_status: "SENSOR_VERIFIED",
+      reason: null,
+      sensor_id: "hook-1",
+      expected_sensor_event: "HOOK_LOADED",
+      established_physical_fact: "hook_contact_closed",
+      completed_at_utc: null,
+    }),
+    "SENSOR_VERIFIED: hook_contact_closed",
+  );
+  assert.equal(
+    formatVerificationBadge({
+      step_id: "s2",
+      step_order: 2,
+      title: "Timer Step",
+      verification_mode: "DURATION_ELAPSED",
+      verification_status: "DURATION_ELAPSED",
+      reason: null,
+      sensor_id: null,
+      expected_sensor_event: null,
+      established_physical_fact: null,
+      completed_at_utc: null,
+    }),
+    "Timer Elapsed (Unverified Physical Completion)",
+  );
+
+  const html = renderToStaticMarkup(
+    createElement(ParentPortalView, {
+      authSession: {
+        account_id: "acc-1",
+        username: "parent",
+        role: "ADMIN_PARENT",
+        csrf_token: "csrf-abc",
+        step_up_valid: true,
+        totp_enabled: true,
+        caregiver_accounts_enabled: false,
+      },
+      snapshot: {
+        session_id: "sess-99",
+        fsm_state: "EMERGENCY_ACTIVE",
+        arrival_status: "PARENT_CONFIRMED",
+        identity_verified: true,
+        degraded_mode: true,
+        degraded_error_code: "COMMIT_OUTCOME_UNKNOWN",
+        recovery_gate_state: "STORAGE_HEALTHY",
+        current_step_id: "s1",
+        routine_id: "r1",
+        started_at_utc: "2026-12-07T15:00:00Z",
+        ended_at_utc: null,
+        emergency_active: true,
+        preempted_from_state: "TASK_PROMPTING",
+        alarm_silenced: false,
+        storage_unavailable: true,
+        durable_persisted: false,
+        alert_id: "alert-9",
+        help_active: false,
+        help_escalated: false,
+        mic_state: "CAPTURE_INACTIVE",
+        door_adapter_health: "HEALTHY",
+        latest_door_event: null,
+        steps: [
+          {
+            step_id: "s1",
+            step_order: 1,
+            title: "Hang Coat",
+            verification_mode: "SENSOR_VERIFIED",
+            verification_status: "SENSOR_VERIFIED",
+            reason: "sensor_event:HOOK_LOADED",
+            sensor_id: "coat-hook-1",
+            expected_sensor_event: "HOOK_LOADED",
+            established_physical_fact: "coat_hook_contact_closed",
+            completed_at_utc: "2026-12-07T15:02:00Z",
+          },
+          {
+            step_id: "s2",
+            step_order: 2,
+            title: "Unload Lunchbox Timer",
+            verification_mode: "DURATION_ELAPSED",
+            verification_status: "DURATION_ELAPSED",
+            reason: "duration_elapsed_timer",
+            sensor_id: null,
+            expected_sensor_event: null,
+            established_physical_fact: null,
+            completed_at_utc: "2026-12-07T15:04:00Z",
+          },
+        ],
+      },
+      routines: [],
+      auditLogs: [],
+      sseConnected: true,
+      sseLastEvent: "EmergencyTriggered #4",
+      busy: false,
+      feedback: null,
+      error: null,
+      actions: {
+        onLogin: () => {},
+        onStepUp: () => {},
+        onLogout: () => {},
+        onRefresh: () => {},
+        onConfirmArrival: () => {},
+        onOverrideStep: () => {},
+        onPauseSession: () => {},
+        onResumeSession: () => {},
+        onAckEmergency: () => {},
+        onClearEmergency: () => {},
+        onExportBackup: () => {},
+        onAuthorizeRecovery: () => {},
+        onAddStep: () => {},
+      },
+    }),
+  );
+
+  assert.match(html, /STORAGE UNAVAILABLE — EVENTS ARE NOT BEING DURABLY SAVED/);
+  assert.match(html, /SENSOR_VERIFIED: coat_hook_contact_closed/);
+  assert.match(html, /Timer Elapsed \(Unverified Physical Completion\)/);
+  assert.match(html, /Authorize Recovery \(STORAGE_HEALTHY\)/);
+  assert.match(html, /disabled=""[^>]*>Clear Emergency/);
+});
+
+test("parent API client enforces X-CSRF-Token header on authenticated mutations", async () => {
+  const seen = [];
+  const client = new HomeguardParentApiClient(async (input, init) => {
+    seen.push({
+      url: input,
+      method: init?.method ?? "GET",
+      csrf: init?.headers?.["X-CSRF-Token"] ?? null,
+    });
+    if (String(input).endsWith("/auth/login")) {
+      return new Response(
+        JSON.stringify({
+          account_id: "acc-1",
+          username: "parent",
+          role: "ADMIN_PARENT",
+          csrf_token: "csrf-xyz",
+          step_up_valid: true,
+          totp_enabled: false,
+          caregiver_accounts_enabled: false,
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    }
+    return new Response(JSON.stringify({ ok: true }), {
+      status: 200,
+      headers: { "Content-Type": "application/json" },
+    });
+  });
+
+  await client.login("parent", "secretpass99");
+  await client.confirmArrival("sess-1");
+  await client.authorizeRecovery();
+
+  assert.deepEqual(seen, [
+    { url: "/api/v1/auth/login", method: "POST", csrf: null },
+    { url: "/api/v1/sessions/sess-1/confirm-arrival", method: "POST", csrf: "csrf-xyz" },
+    { url: "/api/v1/recovery/authorize", method: "POST", csrf: "csrf-xyz" },
+  ]);
+});
+
+test("redesigned Home, Routine, Safety, Activity, Settings, and Diagnostics views render accurately", () => {
+  const parentSnapshot = {
+    session_id: "sess-home-1",
+    fsm_state: "SESSION_ACTIVE",
+    arrival_status: "CHILD_SELF_CONFIRMED",
+    identity_verified: false,
+    degraded_mode: false,
+    degraded_error_code: null,
+    recovery_gate_state: "NORMAL_OPERATION",
+    current_step_id: "step-2",
+    routine_id: "routine-demo-arrival",
+    started_at_utc: "2026-12-08T08:00:00Z",
+    ended_at_utc: null,
+    emergency_active: false,
+    preempted_from_state: null,
+    alarm_silenced: false,
+    storage_unavailable: false,
+    durable_persisted: false,
+    alert_id: null,
+    help_active: false,
+    help_escalated: false,
+    mic_state: "CAPTURE_INACTIVE",
+    door_adapter_health: "HEALTHY",
+    latest_door_event: {
+      event_id: "evt-door-1",
+      event_type: "DOOR_OPENED",
+      disposition: "EMITTED",
+      occurred_at_utc: "2026-12-08T08:00:00Z",
+    },
+    steps: [
+      {
+        step_id: "step-1",
+        step_order: 1,
+        title: "Put your backpack in its place",
+        verification_mode: "SENSOR_VERIFIED",
+        verification_status: "CHILD_REPORTED",
+        reason: "child_reported",
+        sensor_id: "hook-1",
+        expected_sensor_event: "HOOK_LOADED",
+        established_physical_fact: "backpack_on_hook",
+        completed_at_utc: "2026-12-08T08:02:00Z",
+      },
+      {
+        step_id: "step-2",
+        step_order: 2,
+        title: "Wash your hands",
+        verification_mode: "PARENT_VERIFIED",
+        verification_status: null,
+        reason: null,
+        sensor_id: null,
+        expected_sensor_event: null,
+        established_physical_fact: null,
+        completed_at_utc: null,
+      },
+      {
+        step_id: "step-3",
+        step_order: 3,
+        title: "Drink some water",
+        verification_mode: "DURATION_ELAPSED",
+        verification_status: "DURATION_ELAPSED",
+        reason: "duration_elapsed_timer",
+        sensor_id: null,
+        expected_sensor_event: null,
+        established_physical_fact: null,
+        completed_at_utc: "2026-12-08T08:04:00Z",
+      },
+    ],
+  };
+
+  const routines = [
+    {
+      id: "routine-demo-arrival",
+      child_id: "child-demo-1",
+      name: "After-School Routine",
+      window_start_local: "14:00",
+      window_end_local: "19:00",
+      cutoff_local: "20:30",
+      active: true,
+      steps: parentSnapshot.steps.map((s) => ({
+        id: s.step_id,
+        step_order: s.step_order,
+        title: s.title,
+        prompt_template: `Please ${s.title.toLowerCase()}.`,
+        verification_mode: s.verification_mode,
+        is_blocking: false,
+        reminder_interval_sec: 180,
+        max_reminders: 3,
+        sensor_id: s.sensor_id,
+        expected_sensor_event: s.expected_sensor_event,
+        established_physical_fact: s.established_physical_fact,
+      })),
+    },
+  ];
+
+  const adminSession = {
+    account_id: "acc-1",
+    username: "parent",
+    role: "ADMIN_PARENT",
+    csrf_token: "csrf-1",
+    step_up_valid: true,
+    totp_enabled: false,
+    caregiver_accounts_enabled: false,
+  };
+
+  const homeHtml = renderToStaticMarkup(
+    createElement(HomeView, {
+      snapshot: parentSnapshot,
+      routines,
+      door: makeSnapshot().door,
+      readiness: null,
+      busy: false,
+      onConfirmArrival: () => {},
+      onAckEmergency: () => {},
+      onNavigate: () => {},
+    }),
+  );
+  assert.match(homeHtml, /Child check-in received — identity not verified/);
+  assert.match(homeHtml, /Confirm arrival as parent/);
+  assert.match(homeHtml, /2 of 3 steps completed/);
+  assert.match(homeHtml, /Self-reported by child — physical completion is not verified by a sensor/);
+  assert.match(homeHtml, /Timer elapsed \(unverified physical completion\)/);
+  assert.match(homeHtml, /0s disk retention/);
+
+  const routineHtml = renderToStaticMarkup(
+    createElement(RoutineView, {
+      role: "ADMIN_PARENT",
+      snapshot: parentSnapshot,
+      routines,
+      busy: false,
+      onPauseSession: () => {},
+      onResumeSession: () => {},
+      onOverrideStep: () => {},
+      onSaveStep: () => {},
+    }),
+  );
+  assert.match(routineHtml, /Verify as parent/);
+  assert.match(routineHtml, /Pause monitoring/);
+  assert.match(routineHtml, /Mapped sensor:/);
+
+  const emergencySnapshot = {
+    ...parentSnapshot,
+    fsm_state: "EMERGENCY_ACTIVE",
+    emergency_active: true,
+    alarm_silenced: false,
+    storage_unavailable: true,
+    alert_id: "alert-99",
+  };
+  const safetyHtml = renderToStaticMarkup(
+    createElement(SafetyView, {
+      authSession: adminSession,
+      snapshot: emergencySnapshot,
+      busy: false,
+      onAckEmergency: () => {},
+      onClearEmergency: () => {},
+      onAuthorizeRecovery: () => {},
+      onStepUp: () => {},
+    }),
+  );
+  assert.match(safetyHtml, /Emergency alert active — parent action required/);
+  assert.match(safetyHtml, /Emergency clearance is blocked until encrypted storage recovers/);
+  assert.match(safetyHtml, /disabled=""[^>]*>Clear emergency/);
+
+  const activityHtml = renderToStaticMarkup(
+    createElement(ActivityView, {
+      authSession: adminSession,
+      auditLogs: [
+        {
+          event_id: "evt-900",
+          timestamp_utc: "2026-12-08T08:20:34Z",
+          actor_id: "parent",
+          actor_role: "ADMIN_PARENT",
+          source_ip: "127.0.0.1",
+          action: "STEP_PARENT_OVERRIDE",
+          target_id: "step-2",
+          outcome: "OK",
+        },
+      ],
+      liveEvents: [],
+      busy: false,
+      onRefresh: () => {},
+      onStepUp: () => {},
+    }),
+  );
+  assert.match(activityHtml, /Parent updated routine step verification/);
+  assert.match(activityHtml, /Original audit record details/);
+
+  const settingsHtml = renderToStaticMarkup(
+    createElement(SettingsView, {
+      authSession: adminSession,
+      snapshot: parentSnapshot,
+      readiness: null,
+      accounts: [
+        {
+          account_id: "acc-1",
+          username: "parent",
+          role: "ADMIN_PARENT",
+          active: true,
+          totp_enabled: false,
+          created_at_utc: "2026-12-07T11:31:41Z",
+        },
+      ],
+      provisionedUri: null,
+      lastBackupResult: null,
+      busy: false,
+      onStepUp: () => {},
+      onExportBackup: () => {},
+      onAuthorizeRecovery: () => {},
+      onSetupTotp: () => {},
+      onCreateAccount: () => {},
+      onLogout: () => {},
+    }),
+  );
+  assert.match(settingsHtml, /30 minutes of inactivity/);
+  assert.match(settingsHtml, /Export encrypted backup/);
+  assert.match(settingsHtml, /Zero-Transcript default/);
+
+  const diagHtml = renderToStaticMarkup(
+    createElement(DiagnosticsView, {
+      devSnapshot: makeSnapshot(),
+      parentSnapshot,
+      readiness: null,
+      connectionStatus: "connected",
+      sseConnected: true,
+      sseLastEvent: "ArrivalStateChanged #3",
+      busy: false,
+      actions: NOOP_ACTIONS,
+    }),
+  );
+  assert.match(diagHtml, /Development Diagnostics — Simulator Only/);
+  assert.match(diagHtml, /Simulate Door Opening/);
+  assert.match(diagHtml, /LOCAL_APPLIANCE/);
+
+  const signInApplianceHtml = renderToStaticMarkup(
+    createElement(SignInView, {
+      busy: false,
+      error: null,
+      devAvailable: false,
+      onLogin: () => {},
+    }),
+  );
+  assert.doesNotMatch(signInApplianceHtml, /Development Diagnostics/);
+});
+
+test("single-flight runner blocks duplicate concurrent triggers and allows sequential calls", async () => {
+  const runner = createSingleFlightRunner();
+  let calls = 0;
+  let releaseFirst;
+  const firstGate = new Promise((resolve) => {
+    releaseFirst = resolve;
+  });
+
+  const p1 = runner.run(async () => {
+    calls += 1;
+    await firstGate;
+    return "first";
+  });
+  const p2 = runner.run(async () => {
+    calls += 1;
+    return "second";
+  });
+
+  assert.equal(runner.isRunning(), true);
+  assert.deepEqual(await p2, { executed: false });
+  assert.equal(calls, 1);
+
+  releaseFirst();
+  assert.deepEqual(await p1, { executed: true, value: "first" });
+  assert.equal(runner.isRunning(), false);
+
+  const p3 = await runner.run(async () => {
+    calls += 1;
+    return "third";
+  });
+  assert.deepEqual(p3, { executed: true, value: "third" });
+  assert.equal(calls, 2);
+});
+
+test("stale snapshot detector, unique door event IDs, and timeout normalization", async () => {
+  assert.equal(isSnapshotStale("disconnected", true), true);
+  assert.equal(isSnapshotStale("disconnected", false), false);
+  assert.equal(isSnapshotStale("connected", true), false);
+
+  const externalIds = [];
+  const demo = new HomeguardDemoApiClient(async (_input, init) => {
+    const parsed = JSON.parse(String(init?.body ?? "{}"));
+    externalIds.push(parsed.external_event_id);
+    return new Response(JSON.stringify({ ok: true }), {
+      status: 200,
+      headers: { "Content-Type": "application/json" },
+    });
+  });
+
+  await Promise.all([demo.simulateDoorOpen(), demo.simulateDoorOpen()]);
+  assert.equal(externalIds.length, 2);
+  assert.notEqual(externalIds[0], externalIds[1]);
+
+  const parent = new HomeguardParentApiClient(async () => {
+    const err = new Error("aborted");
+    err.name = "AbortError";
+    throw err;
+  });
+  await assert.rejects(() => parent.getActiveSession(), /Request timed out waiting for local backend/);
+});
+
+test("ClockPanel and formatClockParts dynamically format local time, full date, and timezone", () => {
+  const sampleDate = new Date();
+  const parts = formatClockParts(sampleDate);
+  assert.match(parts.timeMain, /^\d{1,2}:\d{2}$/);
+  assert.match(parts.seconds, /^\d{2}$/);
+  assert.ok(parts.dayPeriod.length > 0);
+  assert.ok(parts.dateLabel.includes(String(sampleDate.getFullYear())));
+  assert.match(parts.timezoneLabel, /^Local time · .+/);
+
+  const clockHtml = renderToStaticMarkup(createElement(ClockPanel, { initialNow: sampleDate }));
+  assert.match(clockHtml, /class="hg-clock-panel"/);
+  assert.match(clockHtml, /class="hg-clock-main"/);
+  assert.match(clockHtml, /class="hg-clock-seconds"/);
+  assert.match(clockHtml, /class="hg-clock-period"/);
+  assert.match(clockHtml, /class="hg-clock-date"/);
+  assert.match(clockHtml, /Local time · /);
+});
+
+test("HomeView, SafetyView, and RoutineView mark stale offline data instead of live clear status", () => {
+  const staleSnapshot = {
+    session_id: "sess-1",
+    fsm_state: "SESSION_ACTIVE",
+    arrival_status: "PARENT_CONFIRMED",
+    identity_verified: true,
+    degraded_mode: false,
+    degraded_error_code: null,
+    recovery_gate_state: "NORMAL_OPERATION",
+    current_step_id: "step-1",
+    routine_id: "routine-demo-arrival",
+    started_at_utc: "2026-12-08T08:00:00Z",
+    ended_at_utc: null,
+    emergency_active: false,
+    preempted_from_state: null,
+    alarm_silenced: false,
+    storage_unavailable: false,
+    durable_persisted: false,
+    alert_id: null,
+    help_active: false,
+    help_escalated: false,
+    mic_state: "CAPTURE_INACTIVE",
+    door_adapter_health: "HEALTHY",
+    latest_door_event: null,
+    steps: [],
+  };
+  const routines = [
+    {
+      id: "routine-demo-arrival",
+      child_id: "child-demo-1",
+      name: "After-School Routine",
+      window_start_local: "14:00",
+      window_end_local: "19:00",
+      cutoff_local: "20:30",
+      active: true,
+      steps: [],
+    },
+  ];
+  const adminSession = {
+    account_id: "acc-1",
+    username: "parent",
+    role: "ADMIN_PARENT",
+    csrf_token: "csrf-1",
+    step_up_valid: true,
+    totp_enabled: false,
+    caregiver_accounts_enabled: false,
+  };
+
+  const staleHome = renderToStaticMarkup(
+    createElement(HomeView, {
+      snapshot: staleSnapshot,
+      routines,
+      door: null,
+      readiness: null,
+      busy: true,
+      stale: true,
+      onConfirmArrival: () => {},
+      onAckEmergency: () => {},
+      onNavigate: () => {},
+    }),
+  );
+  assert.doesNotMatch(staleHome, /All safety checks clear/);
+  assert.match(staleHome, /Last known status \(offline\)/);
+  assert.match(staleHome, /Live status unverified/);
+
+  const staleSafety = renderToStaticMarkup(
+    createElement(SafetyView, {
+      authSession: adminSession,
+      snapshot: staleSnapshot,
+      busy: true,
+      stale: true,
+      onAckEmergency: () => {},
+      onClearEmergency: () => {},
+      onAuthorizeRecovery: () => {},
+      onStepUp: () => {},
+    }),
+  );
+  assert.match(staleSafety, /Cached \(offline\)/);
+
+  const staleRoutine = renderToStaticMarkup(
+    createElement(RoutineView, {
+      role: "ADMIN_PARENT",
+      snapshot: staleSnapshot,
+      routines,
+      busy: true,
+      stale: true,
+      onPauseSession: () => {},
+      onResumeSession: () => {},
+      onOverrideStep: () => {},
+      onSaveStep: () => {},
+    }),
+  );
+  assert.match(staleRoutine, /Showing cached routine snapshot while reconnecting/);
+});
+
+test("QR encoder and SettingsView render pending 2-phase TOTP setup and replacement confirm", () => {
+  const sampleUri =
+    "otpauth://totp/HOMEGUARD%20AI%3Aparent?secret=JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP&issuer=HOMEGUARD%20AI&digits=6&period=30";
+  const matrix = encodeQrMatrix(sampleUri);
+  assert.ok(matrix.size >= 29 && matrix.size % 2 === 1);
+  // Top-left 7x7 finder corner border checks
+  assert.equal(matrix.modules[0][0], true);
+  assert.equal(matrix.modules[0][6], true);
+  assert.equal(matrix.modules[6][0], true);
+  assert.equal(matrix.modules[1][1], false);
+  const path = buildQrSvgPath(matrix);
+  assert.ok(path.length > 100);
+
+  const pendingSettingsHtml = renderToStaticMarkup(
+    createElement(SettingsView, {
+      authSession: {
+        account_id: "acc-1",
+        username: "parent",
+        role: "ADMIN_PARENT",
+        csrf_token: "csrf-1",
+        step_up_valid: true,
+        totp_enabled: false,
+        caregiver_accounts_enabled: false,
+      },
+      snapshot: null,
+      readiness: null,
+      accounts: [],
+      provisionedUri: null,
+      pendingTotp: {
+        pending_id: "pend-12345678",
+        totp_provisioning_uri: sampleUri,
+        manual_secret: "JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP",
+        totp_enabled: false,
+        replacing_active: false,
+        expires_in_seconds: 600,
+      },
+      lastBackupResult: null,
+      busy: false,
+      onStepUp: () => {},
+      onExportBackup: () => {},
+      onAuthorizeRecovery: () => {},
+      onSetupTotp: () => {},
+      onConfirmTotp: () => {},
+      onCancelTotp: () => {},
+      onCreateAccount: () => {},
+      onLogout: () => {},
+    }),
+  );
+  assert.match(pendingSettingsHtml, /Enrollment pending/);
+  assert.match(pendingSettingsHtml, /Authenticator setup QR code/);
+  assert.match(pendingSettingsHtml, /Reveal key/);
+  assert.match(pendingSettingsHtml, /Verify &amp; activate TOTP/);
+  assert.doesNotMatch(pendingSettingsHtml, /JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP/);
+
+  const replaceSettingsHtml = renderToStaticMarkup(
+    createElement(SettingsView, {
+      authSession: {
+        account_id: "acc-1",
+        username: "parent",
+        role: "ADMIN_PARENT",
+        csrf_token: "csrf-1",
+        step_up_valid: true,
+        totp_enabled: true,
+        caregiver_accounts_enabled: false,
+      },
+      snapshot: null,
+      readiness: null,
+      accounts: [],
+      provisionedUri: null,
+      pendingTotp: {
+        pending_id: "pend-rot-1234",
+        totp_provisioning_uri: sampleUri,
+        manual_secret: "JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP",
+        totp_enabled: true,
+        replacing_active: true,
+        expires_in_seconds: 600,
+      },
+      lastBackupResult: null,
+      busy: false,
+      onStepUp: () => {},
+      onExportBackup: () => {},
+      onAuthorizeRecovery: () => {},
+      onSetupTotp: () => {},
+      onConfirmTotp: () => {},
+      onCancelTotp: () => {},
+      onCreateAccount: () => {},
+      onLogout: () => {},
+    }),
+  );
+  assert.match(replaceSettingsHtml, /I confirm replacing my active authenticator key/);
+});
+
+test("setupOwnTotp rejects legacy single-step responses and Settings shows step-up unlock notice", async () => {
+  const legacyClient = new HomeguardParentApiClient(async () => {
+    return new Response(
+      JSON.stringify({
+        account_id: "acc-1",
+        username: "parent",
+        role: "ADMIN_PARENT",
+        active: true,
+        totp_enabled: true,
+        created_at_utc: "2026-12-08T00:00:00Z",
+        totp_provisioning_uri: "otpauth://totp/HOMEGUARD%20AI%3Aparent?secret=ABC",
+      }),
+      { status: 200, headers: { "Content-Type": "application/json" } },
+    );
+  });
+  await assert.rejects(
+    () => legacyClient.setupOwnTotp(),
+    /Two-phase TOTP setup requires restarting the local HOMEGUARD backend server/,
+  );
+
+  const expiredStepUpSettings = renderToStaticMarkup(
+    createElement(SettingsView, {
+      authSession: {
+        account_id: "acc-1",
+        username: "parent",
+        role: "ADMIN_PARENT",
+        csrf_token: "csrf-1",
+        step_up_valid: false,
+        totp_enabled: false,
+        caregiver_accounts_enabled: false,
+      },
+      snapshot: null,
+      readiness: null,
+      accounts: [],
+      provisionedUri: null,
+      pendingTotp: null,
+      lastBackupResult: null,
+      busy: false,
+      onStepUp: () => {},
+      onExportBackup: () => {},
+      onAuthorizeRecovery: () => {},
+      onSetupTotp: () => {},
+      onCreateAccount: () => {},
+      onLogout: () => {},
+    }),
+  );
+  assert.match(
+    expiredStepUpSettings,
+    /Confirm your password under Session Security to enable, rotate, or disable two-factor authentication/,
+  );
+});
+
+test("SignInView hides TOTP until challenged and SettingsView renders full TOTP lifecycle statuses", async () => {
+  const initialLoginHtml = renderToStaticMarkup(
+    createElement(SignInView, {
+      busy: false,
+      error: null,
+      devAvailable: false,
+      totpRequired: false,
+      onLogin: () => {},
+    }),
+  );
+  assert.doesNotMatch(initialLoginHtml, /Authenticator Code/);
+  assert.match(initialLoginHtml, /Sign in to Homeguard/);
+
+  const challengedLoginHtml = renderToStaticMarkup(
+    createElement(SignInView, {
+      busy: false,
+      error: "Enter the 6-digit authenticator code for this account.",
+      devAvailable: false,
+      totpRequired: true,
+      onLogin: () => {},
+      onResetTotpChallenge: () => {},
+    }),
+  );
+  assert.match(challengedLoginHtml, /Authenticator Code/);
+  assert.match(challengedLoginHtml, /Verify &amp; sign in/);
+  assert.match(challengedLoginHtml, /Use a different account/);
+
+  const requiredSettingsHtml = renderToStaticMarkup(
+    createElement(SettingsView, {
+      authSession: {
+        account_id: "cg-1",
+        username: "nanny-mfa",
+        role: "CAREGIVER",
+        csrf_token: "csrf-2",
+        step_up_valid: true,
+        totp_enabled: false,
+        totp_required: true,
+        totp_enrollment_pending: true,
+        totp_status: "ENROLLMENT_REQUIRED",
+        caregiver_accounts_enabled: true,
+      },
+      snapshot: null,
+      readiness: null,
+      accounts: [],
+      pendingTotp: null,
+      lastBackupResult: null,
+      busy: false,
+      onStepUp: () => {},
+      onExportBackup: () => {},
+      onAuthorizeRecovery: () => {},
+      onSetupTotp: () => {},
+      onCreateAccount: () => {},
+      onLogout: () => {},
+    }),
+  );
+  assert.match(requiredSettingsHtml, /Two-factor enrollment required/);
+  assert.match(requiredSettingsHtml, /Enrollment required/);
+  assert.match(requiredSettingsHtml, /Enable two-factor authentication/);
+
+  const enabledAdminHtml = renderToStaticMarkup(
+    createElement(SettingsView, {
+      authSession: {
+        account_id: "acc-1",
+        username: "parent",
+        role: "ADMIN_PARENT",
+        csrf_token: "csrf-1",
+        step_up_valid: true,
+        totp_enabled: true,
+        totp_required: false,
+        totp_enrollment_pending: false,
+        totp_status: "TOTP_ENABLED",
+        caregiver_accounts_enabled: true,
+      },
+      snapshot: null,
+      readiness: null,
+      accounts: [
+        {
+          account_id: "cg-1",
+          username: "nanny-mfa",
+          role: "CAREGIVER",
+          active: true,
+          totp_enabled: false,
+          totp_required: true,
+          totp_status: "ENROLLMENT_REQUIRED",
+          created_at_utc: "2026-12-08T00:00:00Z",
+        },
+      ],
+      pendingTotp: null,
+      lastBackupResult: null,
+      busy: false,
+      onStepUp: () => {},
+      onExportBackup: () => {},
+      onAuthorizeRecovery: () => {},
+      onSetupTotp: () => {},
+      onDisableTotp: () => {},
+      onCreateAccount: () => {},
+      onLogout: () => {},
+    }),
+  );
+  assert.match(enabledAdminHtml, /TOTP enabled/);
+  assert.match(enabledAdminHtml, /Disable two-factor \(TOTP\)/);
+  assert.match(enabledAdminHtml, /Enrollment required/);
+
+  // API client dispatches TOTP endpoints cleanly with CSRF token
+  const requests = [];
+  const client = new HomeguardParentApiClient(async (input, init) => {
+    requests.push({
+      url: input,
+      method: init?.method,
+      csrf: init?.headers?.["X-CSRF-Token"],
+      body: init?.body ? JSON.parse(String(init.body)) : null,
+    });
+    if (String(input).endsWith("/totp/setup")) {
+      return new Response(
+        JSON.stringify({
+          pending_id: "pend-abc12345",
+          totp_provisioning_uri: "otpauth://totp/HOMEGUARD%20AI%3Aparent?secret=JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP&issuer=HOMEGUARD%20AI&digits=6&period=30",
+          manual_secret: "JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP",
+          totp_enabled: false,
+          replacing_active: false,
+          expires_in_seconds: 600,
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    }
+    return new Response(JSON.stringify({ ok: true, cancelled: true, totp_enabled: false }), {
+      status: 200,
+      headers: { "Content-Type": "application/json" },
+    });
+  });
+  client.setCsrfToken("csrf-tok");
+  const pending = await client.setupOwnTotp();
+  assert.equal(pending.pending_id, "pend-abc12345");
+  await client.confirmOwnTotp("pend-abc12345", "123456", false);
+  await client.cancelOwnTotp();
+  await client.disableOwnTotp("Passw0rd!", "123456");
+  assert.deepEqual(
+    requests.map((r) => ({ url: r.url, csrf: r.csrf })),
+    [
+      { url: "/api/v1/auth/totp/setup", csrf: "csrf-tok" },
+      { url: "/api/v1/auth/totp/confirm", csrf: "csrf-tok" },
+      { url: "/api/v1/auth/totp/cancel", csrf: "csrf-tok" },
+      { url: "/api/v1/auth/totp/disable", csrf: "csrf-tok" },
+    ],
+  );
+});
+
+test("SettingsView shows Remove only on caregivers, renders removal dialog, and dispatches DELETE", async () => {
+  const settingsHtml = renderToStaticMarkup(
+    createElement(SettingsView, {
+      authSession: {
+        account_id: "admin-1",
+        username: "parent",
+        role: "ADMIN_PARENT",
+        csrf_token: "csrf-1",
+        step_up_valid: true,
+        totp_enabled: false,
+        totp_required: false,
+        totp_enrollment_pending: false,
+        totp_status: "NOT_ENROLLED",
+        caregiver_accounts_enabled: true,
+      },
+      snapshot: null,
+      readiness: null,
+      accounts: [
+        {
+          account_id: "admin-1",
+          username: "parent",
+          role: "ADMIN_PARENT",
+          active: true,
+          totp_enabled: false,
+          totp_required: false,
+          totp_status: "NOT_ENROLLED",
+          created_at_utc: "2026-12-08T00:00:00Z",
+        },
+        {
+          account_id: "cg-1",
+          username: "nanny-alice",
+          role: "CAREGIVER",
+          active: true,
+          totp_enabled: true,
+          totp_required: true,
+          totp_status: "TOTP_ENABLED",
+          created_at_utc: "2026-12-08T01:00:00Z",
+        },
+      ],
+      pendingTotp: null,
+      lastBackupResult: null,
+      busy: false,
+      onStepUp: () => {},
+      onExportBackup: () => {},
+      onAuthorizeRecovery: () => {},
+      onSetupTotp: () => {},
+      onCreateAccount: () => {},
+      onRemoveAccount: () => {},
+      onLogout: () => {},
+    }),
+  );
+
+  assert.match(settingsHtml, /aria-label="Remove nanny-alice"/);
+  assert.doesNotMatch(settingsHtml, /aria-label="Remove parent"/);
+
+  const dialogHtml = renderToStaticMarkup(
+    createElement(RemoveMemberConfirmDialog, {
+      member: {
+        account_id: "cg-1",
+        username: "nanny-alice",
+        role: "CAREGIVER",
+        active: true,
+        totp_enabled: true,
+        totp_required: true,
+        totp_status: "TOTP_ENABLED",
+        created_at_utc: "2026-12-08T01:00:00Z",
+      },
+      busy: false,
+      onCancel: () => {},
+      onConfirm: () => {},
+    }),
+  );
+  assert.match(dialogHtml, /role="dialog"/);
+  assert.match(dialogHtml, /Remove nanny-alice\?/);
+  assert.match(dialogHtml, /revoked immediately/i);
+  assert.match(dialogHtml, /Confirm removal/);
+
+  const calls = [];
+  const api = new HomeguardParentApiClient(async (input, init) => {
+    calls.push({
+      url: input,
+      method: init?.method,
+      csrf: init?.headers?.["X-CSRF-Token"],
+    });
+    return new Response(
+      JSON.stringify({
+        account_id: "cg-1",
+        username: "nanny-alice",
+        role: "CAREGIVER",
+        active: false,
+        revoked_sessions: 1,
+        already_removed: false,
+      }),
+      { status: 200, headers: { "Content-Type": "application/json" } },
+    );
+  });
+  api.setCsrfToken("csrf-admin");
+  const removed = await api.removeAccount("cg-1");
+  assert.equal(removed.active, false);
+  assert.deepEqual(calls, [
+    {
+      url: "/api/v1/auth/accounts/cg-1",
+      method: "DELETE",
+      csrf: "csrf-admin",
+    },
+  ]);
+});

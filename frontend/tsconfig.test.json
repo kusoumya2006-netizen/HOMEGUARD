@@ -1,0 +1,31 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "NodeNext",
+    "moduleResolution": "NodeNext",
+    "lib": ["ES2022", "DOM", "DOM.Iterable"],
+    "jsx": "react-jsx",
+    "strict": true,
+    "skipLibCheck": true,
+    "rewriteRelativeImportExtensions": true,
+    "rootDir": "src",
+    "outDir": "node_modules/.tmp-test-dist"
+  },
+  "include": [
+    "src/types.ts",
+    "src/actionGuard.ts",
+    "src/api.ts",
+    "src/formatters.ts",
+    "src/qrCode.ts",
+    "src/ClockPanel.tsx",
+    "src/DashboardView.tsx",
+    "src/ParentPortalView.tsx",
+    "src/SignInView.tsx",
+    "src/HomeView.tsx",
+    "src/RoutineView.tsx",
+    "src/SafetyView.tsx",
+    "src/ActivityView.tsx",
+    "src/SettingsView.tsx",
+    "src/DiagnosticsView.tsx"
+  ]
+}

@@ -1,0 +1,53 @@
+# Python
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+*.egg-info/
+dist/
+build/
+
+# Node / Frontend
+frontend/node_modules/
+frontend/dist/
+*.tsbuildinfo
+
+# Local Secrets & Config Overrides
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.crt
+*.p12
+config/*.local.yaml
+config/*.local.toml
+
+# Local Databases (never commit runtime DBs)
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+*.sqlite-wal
+*.sqlite-shm
+backups/
+
+# Audio Recordings & Temporary Files (never commit private audio)
+*.wav
+*.pcm
+*.raw
+*.ogg
+*.mp3
+*.flac
+!tests/fixtures/audio/*.wav
+logs/
+tmp/
+*.tmp
+*.log
+local_dev_data/
+.DS_Store

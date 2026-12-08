@@ -1,0 +1,717 @@
+import { useMemo, useState } from "react";
+import { describeDoorHealth, describeMicState, formatLocalTime } from "./formatters.ts";
+import { buildQrSvgPath, encodeQrMatrix } from "./qrCode.ts";
+import type {
+  AccountSummary,
+  ActiveParentSnapshot,
+  ParentAuthSession,
+  PendingTotpSetup,
+  ReadinessResponse,
+  Role,
+} from "./types.ts";
+
+export interface SettingsViewProps {
+  authSession: ParentAuthSession;
+  snapshot: ActiveParentSnapshot | null;
+  readiness: ReadinessResponse | null;
+  accounts: AccountSummary[];
+  provisionedUri?: string | null;
+  pendingTotp?: PendingTotpSetup | null;
+  lastBackupResult: { backup_id: string; scrubbed_rows: number } | null;
+  busy: boolean;
+  onStepUp: (password: string, totpCode: string) => void;
+  onExportBackup: () => void;
+  onAuthorizeRecovery: () => void;
+  onSetupTotp: () => void;
+  onConfirmTotp?: (pendingId: string, totpCode: string, confirmReplace: boolean) => void;
+  onCancelTotp?: () => void;
+  onDisableTotp?: (password: string, totpCode: string) => void;
+  onCreateAccount: (username: string, password: string, role: Role, enableTotp: boolean) => void;
+  onRemoveAccount?: (accountId: string, username: string) => void;
+  onLogout: () => void;
+}
+
+export interface RemoveMemberConfirmDialogProps {
+  member: AccountSummary;
+  busy: boolean;
+  onCancel: () => void;
+  onConfirm: () => void;
+}
+
+export function RemoveMemberConfirmDialog({
+  member,
+  busy,
+  onCancel,
+  onConfirm,
+}: RemoveMemberConfirmDialogProps) {
+  const roleLabel = member.role === "ADMIN_PARENT" ? "Admin Parent" : "Caregiver";
+  return (
+    <div
+      className="hg-modal-backdrop"
+      role="presentation"
+      onClick={(e) => {
+        if (e.target === e.currentTarget && !busy) {
+          onCancel();
+        }
+      }}
+    >
+      <div
+        className="hg-modal-card"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="hg-remove-member-title"
+      >
+        <p className="hg-eyebrow">Revoke Household Access</p>
+        <h3 id="hg-remove-member-title" className="hg-card-title" style={{ marginTop: "0.2rem" }}>
+          Remove {member.username}?
+        </h3>
+        <p className="hg-small" style={{ marginTop: "0.65rem", lineHeight: 1.55 }}>
+          Access for <strong>{member.username}</strong> ({roleLabel}) will be revoked immediately.
+          All active sessions and pending two-factor setup for this account will stop working, and
+          they will no longer be able to sign in. Historical routines, activity logs, and safety
+          records remain preserved.
+        </p>
+        <div className="hg-actions" style={{ justifyContent: "flex-end" }}>
+          <button type="button" className="hg-btn" disabled={busy} onClick={onCancel}>
+            Cancel
+          </button>
+          <button
+            type="button"
+            className="hg-btn hg-btn-danger"
+            disabled={busy}
+            onClick={onConfirm}
+          >
+            Confirm removal
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function formatTotpStatusLabel(
+  status: AccountSummary["totp_status"] | ParentAuthSession["totp_status"],
+  enabled: boolean,
+  required?: boolean,
+  pendingLocal?: boolean,
+): string {
+  if (enabled || status === "TOTP_ENABLED") {
+    return "TOTP enabled";
+  }
+  if (pendingLocal || status === "ENROLLMENT_PENDING") {
+    return "Enrollment pending";
+  }
+  if (required || status === "ENROLLMENT_REQUIRED") {
+    return "Enrollment required";
+  }
+  return "Not enrolled";
+}
+
+export function SettingsView({
+  authSession,
+  snapshot,
+  readiness,
+  accounts,
+  pendingTotp = null,
+  lastBackupResult,
+  busy,
+  onStepUp,
+  onExportBackup,
+  onAuthorizeRecovery,
+  onSetupTotp,
+  onConfirmTotp,
+  onCancelTotp,
+  onDisableTotp,
+  onCreateAccount,
+  onRemoveAccount,
+  onLogout,
+}: SettingsViewProps) {
+  const [stepUpPassword, setStepUpPassword] = useState("");
+  const [stepUpTotp, setStepUpTotp] = useState("");
+  const [totpConfirmCode, setTotpConfirmCode] = useState("");
+  const [confirmReplaceTotp, setConfirmReplaceTotp] = useState(false);
+  const [showManualSecret, setShowManualSecret] = useState(false);
+  const [showDisableForm, setShowDisableForm] = useState(false);
+  const [disablePassword, setDisablePassword] = useState("");
+  const [disableTotpCode, setDisableTotpCode] = useState("");
+  const [newUsername, setNewUsername] = useState("");
+  const [newPassword, setNewPassword] = useState("");
+  const [newRole, setNewRole] = useState<Role>("CAREGIVER");
+  const [newEnableTotp, setNewEnableTotp] = useState(false);
+  const [pendingRemoval, setPendingRemoval] = useState<AccountSummary | null>(null);
+
+  const qrData = useMemo(() => {
+    if (!pendingTotp) {
+      return null;
+    }
+    const matrix = encodeQrMatrix(pendingTotp.totp_provisioning_uri);
+    return {
+      size: matrix.size,
+      path: buildQrSvgPath(matrix),
+    };
+  }, [pendingTotp]);
+
+  const isAdmin = authSession.role === "ADMIN_PARENT";
+  const micInfo = describeMicState(snapshot?.mic_state);
+  const ownTotpStatusLabel = formatTotpStatusLabel(
+    authSession.totp_status,
+    authSession.totp_enabled,
+    authSession.totp_required,
+    Boolean(pendingTotp),
+  );
+
+  return (
+    <div className="hg-stack">
+      {authSession.totp_enrollment_pending ? (
+        <div className="hg-alert-banner hg-alert-banner-warn" role="alert">
+          <div>
+            <strong>Two-factor enrollment required</strong>
+            <div className="hg-small" style={{ color: "inherit", marginTop: "0.2rem" }}>
+              Your account requires authenticator setup before accessing household controls.
+              Complete QR scanning and 6-digit verification below.
+            </div>
+          </div>
+        </div>
+      ) : null}
+
+      <div className="hg-grid-2">
+        {/* Account Profile */}
+        <section className="hg-card" aria-label="Parent account information">
+          <div className="hg-card-header">
+            <div>
+              <p className="hg-eyebrow">Account</p>
+              <h2 className="hg-card-title">{authSession.username}</h2>
+            </div>
+            <span className="hg-badge">
+              {isAdmin ? "Admin Parent" : "Caregiver"}
+            </span>
+          </div>
+
+          <dl className="hg-kv">
+            <dt>Two-factor (TOTP)</dt>
+            <dd>
+              <span
+                className={`hg-badge ${
+                  authSession.totp_enabled
+                    ? "hg-badge-ok"
+                    : pendingTotp || authSession.totp_required
+                      ? "hg-badge-warn"
+                      : ""
+                }`}
+              >
+                {ownTotpStatusLabel}
+              </span>
+            </dd>
+            <dt>Step-up confirmation</dt>
+            <dd>{authSession.step_up_valid ? "Verified (5-minute window)" : "Confirmation required"}</dd>
+            <dt>Caregiver access</dt>
+            <dd>{authSession.caregiver_accounts_enabled ? "Enabled by policy" : "Disabled by default"}</dd>
+          </dl>
+
+          <div className="hg-actions">
+            {!pendingTotp ? (
+              <button
+                type="button"
+                className="hg-btn hg-btn-primary"
+                disabled={busy || !authSession.step_up_valid}
+                onClick={() => {
+                  setTotpConfirmCode("");
+                  setConfirmReplaceTotp(false);
+                  setShowManualSecret(false);
+                  setShowDisableForm(false);
+                  onSetupTotp();
+                }}
+              >
+                {authSession.totp_enabled ? "Rotate authenticator key" : "Enable two-factor authentication"}
+              </button>
+            ) : null}
+            {authSession.totp_enabled && !authSession.totp_required && !pendingTotp && onDisableTotp ? (
+              <button
+                type="button"
+                className="hg-btn"
+                disabled={busy || !authSession.step_up_valid}
+                onClick={() => setShowDisableForm((prev) => !prev)}
+              >
+                {showDisableForm ? "Keep two-factor enabled" : "Disable two-factor (TOTP)"}
+              </button>
+            ) : null}
+            <button type="button" className="hg-btn" disabled={busy} onClick={onLogout}>
+              Sign out
+            </button>
+          </div>
+
+          {!pendingTotp && !authSession.step_up_valid ? (
+            <p className="hg-small" style={{ marginTop: "0.55rem" }}>
+              Confirm your password under Session Security to enable, rotate, or disable two-factor authentication.
+            </p>
+          ) : null}
+
+          {showDisableForm && authSession.totp_enabled && !authSession.totp_required && onDisableTotp ? (
+            <form
+              className="hg-totp-setup-box"
+              style={{ marginTop: "0.9rem" }}
+              onSubmit={(e) => {
+                e.preventDefault();
+                onDisableTotp(disablePassword, disableTotpCode);
+                setDisablePassword("");
+                setDisableTotpCode("");
+                setShowDisableForm(false);
+              }}
+            >
+              <strong>Disable two-factor authentication</strong>
+              <p className="hg-small" style={{ marginTop: "0.25rem" }}>
+                Enter your password and current 6-digit authenticator code to disable TOTP.
+              </p>
+              <div className="hg-form-grid">
+                <input
+                  className="hg-input"
+                  type="password"
+                  placeholder="Current password"
+                  value={disablePassword}
+                  onChange={(e) => setDisablePassword(e.target.value)}
+                  required
+                />
+                <input
+                  className="hg-input"
+                  inputMode="numeric"
+                  pattern="[0-9]{6}"
+                  maxLength={6}
+                  placeholder="Current 6-digit TOTP"
+                  value={disableTotpCode}
+                  onChange={(e) => setDisableTotpCode(e.target.value.replace(/\D+/g, "").slice(0, 6))}
+                  required
+                />
+              </div>
+              <div className="hg-actions">
+                <button
+                  type="submit"
+                  className="hg-btn hg-btn-warn"
+                  disabled={busy || !disablePassword || disableTotpCode.length !== 6}
+                >
+                  Confirm disable TOTP
+                </button>
+                <button
+                  type="button"
+                  className="hg-btn hg-btn-ghost"
+                  onClick={() => {
+                    setDisablePassword("");
+                    setDisableTotpCode("");
+                    setShowDisableForm(false);
+                  }}
+                >
+                  Cancel
+                </button>
+              </div>
+            </form>
+          ) : null}
+
+          {pendingTotp && qrData ? (
+            <div className="hg-totp-setup-box" aria-label="Pending two-factor authenticator setup">
+              <div className="hg-totp-setup-header">
+                <strong>
+                  {pendingTotp.replacing_active
+                    ? "Verify replacement authenticator key"
+                    : "Scan QR code & confirm 6-digit code"}
+                </strong>
+                <span className="hg-badge hg-badge-warn">Pending verification</span>
+              </div>
+              <p className="hg-small" style={{ marginTop: "0.35rem" }}>
+                {pendingTotp.replacing_active
+                  ? "Your existing authenticator key stays active until you enter a valid code and confirm replacement."
+                  : "Two-factor stays disabled until you verify a 6-digit code from your authenticator app."}
+                {" "}
+                Expires in{" "}
+                {Math.max(
+                  1,
+                  Math.round(
+                    (Number.isFinite(pendingTotp.expires_in_seconds)
+                      ? pendingTotp.expires_in_seconds
+                      : 600) / 60,
+                  ),
+                )}{" "}
+                minutes if unused.
+              </p>
+
+              <div className="hg-totp-qr-row">
+                <div className="hg-totp-qr-frame">
+                  <svg
+                    role="img"
+                    aria-label="Authenticator setup QR code"
+                    width={176}
+                    height={176}
+                    viewBox={`-4 -4 ${qrData.size + 8} ${qrData.size + 8}`}
+                    shapeRendering="crispEdges"
+                  >
+                    <rect
+                      x={-4}
+                      y={-4}
+                      width={qrData.size + 8}
+                      height={qrData.size + 8}
+                      fill="#ffffff"
+                    />
+                    <path d={qrData.path} fill="#22201d" />
+                  </svg>
+                </div>
+
+                <div className="hg-totp-manual-col">
+                  <span className="hg-label">Account &amp; Issuer</span>
+                  <p className="hg-small" style={{ marginTop: "0.2rem", marginBottom: "0.55rem" }}>
+                    <strong>HOMEGUARD AI</strong> · <code>{authSession.username}</code> · TOTP · 6 digits · 30s
+                  </p>
+                  <span className="hg-label">Manual setup key</span>
+                  <div className="hg-totp-secret-row">
+                    <code className="hg-totp-secret-code">
+                      {showManualSecret ? pendingTotp.manual_secret : "•••• •••• •••• ••••"}
+                    </code>
+                    <button
+                      type="button"
+                      className="hg-btn hg-btn-subtle"
+                      onClick={() => setShowManualSecret((prev) => !prev)}
+                    >
+                      {showManualSecret ? "Hide key" : "Reveal key"}
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              <form
+                className="hg-stack"
+                style={{ marginTop: "0.9rem" }}
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  onConfirmTotp?.(
+                    pendingTotp.pending_id,
+                    totpConfirmCode,
+                    pendingTotp.replacing_active ? confirmReplaceTotp : false,
+                  );
+                }}
+              >
+                {pendingTotp.replacing_active ? (
+                  <label className="hg-checkbox-row">
+                    <input
+                      type="checkbox"
+                      checked={confirmReplaceTotp}
+                      onChange={(e) => setConfirmReplaceTotp(e.target.checked)}
+                      required
+                    />
+                    <span>I confirm replacing my active authenticator key</span>
+                  </label>
+                ) : null}
+                <label className="hg-field">
+                  <span className="hg-label">6-digit verification code</span>
+                  <input
+                    className="hg-input"
+                    inputMode="numeric"
+                    autoComplete="one-time-code"
+                    pattern="[0-9]{6}"
+                    maxLength={6}
+                    placeholder="Enter 6-digit code"
+                    value={totpConfirmCode}
+                    onChange={(e) => setTotpConfirmCode(e.target.value.replace(/\D+/g, "").slice(0, 6))}
+                    required
+                  />
+                </label>
+                <div className="hg-actions" style={{ marginTop: 0 }}>
+                  <button
+                    type="submit"
+                    className="hg-btn hg-btn-primary"
+                    disabled={
+                      busy ||
+                      totpConfirmCode.length !== 6 ||
+                      (pendingTotp.replacing_active && !confirmReplaceTotp)
+                    }
+                  >
+                    Verify & activate TOTP
+                  </button>
+                  <button
+                    type="button"
+                    className="hg-btn hg-btn-ghost"
+                    disabled={busy}
+                    onClick={() => {
+                      setTotpConfirmCode("");
+                      setConfirmReplaceTotp(false);
+                      setShowManualSecret(false);
+                      onCancelTotp?.();
+                    }}
+                  >
+                    Cancel setup
+                  </button>
+                </div>
+              </form>
+            </div>
+          ) : null}
+        </section>
+
+        {/* Session & Security */}
+        <section className="hg-card" aria-label="Session security and step-up verification">
+          <div className="hg-card-header">
+            <div>
+              <p className="hg-eyebrow">Session Security</p>
+              <h2 className="hg-card-title">Local browser session</h2>
+            </div>
+            <span
+              className={`hg-badge ${
+                authSession.step_up_valid ? "hg-badge-ok" : "hg-badge-warn"
+              }`}
+            >
+              {authSession.step_up_valid ? "Step-up active" : "Step-up expired"}
+            </span>
+          </div>
+
+          <dl className="hg-kv">
+            <dt>Idle expiration</dt>
+            <dd>30 minutes of inactivity</dd>
+            <dt>Maximum session</dt>
+            <dd>12 hours before fresh sign-in</dd>
+            <dt>Request protection</dt>
+            <dd>HttpOnly session cookie + CSRF token</dd>
+          </dl>
+
+          <form
+            style={{ marginTop: "1rem", borderTop: "1px solid var(--hg-border)", paddingTop: "0.85rem" }}
+            onSubmit={(e) => {
+              e.preventDefault();
+              onStepUp(stepUpPassword, stepUpTotp);
+              setStepUpPassword("");
+            }}
+          >
+            <div className="hg-small" style={{ marginBottom: "0.45rem" }}>
+              {isAdmin
+                ? "Refresh 5-minute confirmation for backups, emergency clearance, and account edits:"
+                : "Refresh 5-minute confirmation for two-factor authenticator setup:"}
+            </div>
+            <div className="hg-form-grid">
+              <input
+                className="hg-input"
+                type="password"
+                placeholder="Confirm password"
+                value={stepUpPassword}
+                onChange={(e) => setStepUpPassword(e.target.value)}
+                required
+              />
+              {authSession.totp_enabled ? (
+                <input
+                  className="hg-input"
+                  placeholder="Authenticator code"
+                  value={stepUpTotp}
+                  onChange={(e) => setStepUpTotp(e.target.value)}
+                  required
+                />
+              ) : null}
+            </div>
+            <div className="hg-actions">
+              <button type="submit" className="hg-btn hg-btn-primary" disabled={busy}>
+                Verify identity
+              </button>
+            </div>
+          </form>
+        </section>
+
+        {/* Privacy & Microphone */}
+        <section className="hg-card" aria-label="Privacy and microphone controls">
+          <div className="hg-card-header">
+            <div>
+              <p className="hg-eyebrow">Privacy</p>
+              <h2 className="hg-card-title">Audio &amp; local data rules</h2>
+            </div>
+            <span className="hg-badge">100% local</span>
+          </div>
+          <dl className="hg-kv">
+            <dt>Microphone status</dt>
+            <dd>{micInfo.label}</dd>
+            <dt>Privacy guarantee</dt>
+            <dd>{micInfo.detail}</dd>
+            <dt>Cloud speech / AI</dt>
+            <dd>Disabled — zero external speech or cloud AI calls</dd>
+            <dt>Transcript mode</dt>
+            <dd>Zero-Transcript default (discarded immediately after local intent)</dd>
+          </dl>
+        </section>
+
+        {/* Connected Devices & Backups */}
+        <section className="hg-card" aria-label="Connected devices, backups, and recovery">
+          <div className="hg-card-header">
+            <div>
+              <p className="hg-eyebrow">Devices &amp; Data</p>
+              <h2 className="hg-card-title">Backups &amp; connected hardware</h2>
+            </div>
+          </div>
+
+          <dl className="hg-kv">
+            <dt>Door sensor</dt>
+            <dd>{describeDoorHealth(snapshot?.door_adapter_health)}</dd>
+            <dt>Encrypted storage</dt>
+            <dd>{snapshot?.storage_unavailable ? "Degraded — recovery needed" : "SQLCipher healthy"}</dd>
+            <dt>LAN exposure</dt>
+            <dd>{readiness?.lan_exposure_allowed ? "Authorized LAN" : "Local loopback only"}</dd>
+          </dl>
+
+          {isAdmin ? (
+            <div className="hg-actions">
+              <button
+                type="button"
+                className="hg-btn hg-btn-primary"
+                disabled={busy || !authSession.step_up_valid}
+                onClick={onExportBackup}
+              >
+                Export encrypted backup
+              </button>
+              <button
+                type="button"
+                className="hg-btn"
+                disabled={busy || !authSession.step_up_valid || Boolean(snapshot?.emergency_active)}
+                onClick={onAuthorizeRecovery}
+              >
+                Run recovery check
+              </button>
+            </div>
+          ) : null}
+
+          {lastBackupResult ? (
+            <p className="hg-small" style={{ marginTop: "0.75rem" }}>
+              Latest verified backup: <code>{lastBackupResult.backup_id}</code> (scrubbed rows:{" "}
+              {lastBackupResult.scrubbed_rows})
+            </p>
+          ) : null}
+        </section>
+      </div>
+
+      {/* Household Accounts (ADMIN_PARENT + Step-Up) */}
+      {isAdmin ? (
+        <section className="hg-card" aria-label="Household parent and caregiver accounts">
+          <div className="hg-card-header">
+            <div>
+              <p className="hg-eyebrow">Household Access</p>
+              <h2 className="hg-card-title">Parent &amp; caregiver accounts</h2>
+            </div>
+          </div>
+
+          {!authSession.step_up_valid ? (
+            <p className="hg-muted">
+              Confirm your password above to view or add household accounts.
+            </p>
+          ) : (
+            <>
+              <div className="hg-task-stack">
+                {accounts.map((acc) => {
+                  const statusText = !acc.active
+                    ? "Removed"
+                    : formatTotpStatusLabel(
+                        acc.totp_status,
+                        acc.totp_enabled,
+                        acc.totp_required,
+                      );
+                  const canRemove =
+                    acc.active &&
+                    acc.role === "CAREGIVER" &&
+                    acc.account_id !== authSession.account_id;
+                  return (
+                    <div key={acc.account_id} className="hg-health-row">
+                      <div>
+                        <strong>{acc.username}</strong>{" "}
+                        <span className="hg-small">
+                          · {acc.role === "ADMIN_PARENT" ? "Admin Parent" : "Caregiver"} · Created{" "}
+                          {formatLocalTime(acc.created_at_utc)}
+                        </span>
+                      </div>
+                      <div className="hg-row-actions">
+                        <span
+                          className={`hg-badge ${
+                            !acc.active
+                              ? "hg-badge-warn"
+                              : acc.totp_enabled
+                                ? "hg-badge-ok"
+                                : acc.totp_required || acc.totp_status === "ENROLLMENT_PENDING"
+                                  ? "hg-badge-warn"
+                                  : ""
+                          }`}
+                        >
+                          {statusText}
+                        </span>
+                        {canRemove ? (
+                          <button
+                            type="button"
+                            className="hg-btn hg-btn-sm hg-btn-danger-outline"
+                            disabled={busy}
+                            aria-label={`Remove ${acc.username}`}
+                            onClick={() => setPendingRemoval(acc)}
+                          >
+                            Remove
+                          </button>
+                        ) : null}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+
+              <form
+                style={{ marginTop: "1rem", borderTop: "1px solid var(--hg-border)", paddingTop: "1rem" }}
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  onCreateAccount(newUsername, newPassword, newRole, newEnableTotp);
+                  setNewUsername("");
+                  setNewPassword("");
+                }}
+              >
+                <strong>Add household account</strong>
+                <div className="hg-form-grid">
+                  <input
+                    className="hg-input"
+                    placeholder="Username"
+                    value={newUsername}
+                    onChange={(e) => setNewUsername(e.target.value)}
+                    required
+                  />
+                  <input
+                    className="hg-input"
+                    type="password"
+                    minLength={8}
+                    placeholder="Password (min 8 chars)"
+                    value={newPassword}
+                    onChange={(e) => setNewPassword(e.target.value)}
+                    required
+                  />
+                  <select
+                    className="hg-input"
+                    value={newRole}
+                    onChange={(e) => setNewRole(e.target.value as Role)}
+                  >
+                    <option value="CAREGIVER">Caregiver</option>
+                    <option value="ADMIN_PARENT">Admin Parent</option>
+                  </select>
+                </div>
+                <label style={{ display: "inline-flex", alignItems: "center", gap: "0.45rem", marginTop: "0.65rem" }}>
+                  <input
+                    type="checkbox"
+                    checked={newEnableTotp}
+                    onChange={(e) => setNewEnableTotp(e.target.checked)}
+                  />
+                  <span className="hg-small">Require TOTP two-factor authentication on new account</span>
+                </label>
+                <div className="hg-actions">
+                  <button type="submit" className="hg-btn" disabled={busy}>
+                    Create account
+                  </button>
+                </div>
+              </form>
+            </>
+          )}
+        </section>
+      ) : null}
+
+      {isAdmin && pendingRemoval ? (
+        <RemoveMemberConfirmDialog
+          member={pendingRemoval}
+          busy={busy}
+          onCancel={() => setPendingRemoval(null)}
+          onConfirm={() => {
+            const target = pendingRemoval;
+            setPendingRemoval(null);
+            onRemoveAccount?.(target.account_id, target.username);
+          }}
+        />
+      ) : null}
+    </div>
+  );
+}

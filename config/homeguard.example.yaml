@@ -1,0 +1,30 @@
+# HOMEGUARD AI — Non-Secret Sample Configuration (Phase 1 Baseline)
+# Values marked PROVISIONAL are pending client approval or hardware feasibility benchmarking.
+
+app:
+  environment: development            # provisional
+  bind_host: 127.0.0.1                # Phase 1 enforces loopback-only binding
+  port: 8443
+  log_level: INFO
+
+tasks:
+  reminder_interval_sec: 180          # provisional (hard minimum: 60)
+  max_reminders: 3                    # provisional (hard bounds: 1..5)
+  evening_cutoff: "20:30"             # provisional local time (HH:MM)
+  help_idle_timeout_sec: 300          # provisional (minimum: 60)
+
+caregiver_policy:
+  # All caregiver privileges default to False (denied) until explicit client sign-off.
+  caregiver_accounts_enabled: false
+  allow_arrival_confirmation: false
+  allow_task_skip_or_verify: false
+  allow_pause_resume: false
+  allow_emergency_ack: false
+
+privacy:
+  audio_recording_retention_seconds: 0          # v1 invariant: must be 0
+  zero_transcript_mode: true                    # provisional default
+  transcript_ttl_days: 0                        # 0 under zero_transcript_mode, else 7/14/30
+  retain_emergency_trigger_phrase_opt_in: false # explicit opt-in required
+  structured_history_retention_approved: false  # client sign-off gate
+  structured_history_ttl_days: null             # must remain null until approved

@@ -1,0 +1,531 @@
+"""Typed configuration system for HOMEGUARD AI (Phase 1).
+
+Supports local YAML configuration files, environment variable overrides, and
+strict safety/privacy/network boundary validation. Values whose final defaults
+depend on client sign-off are explicitly labeled provisional.
+"""
+
+from __future__ import annotations
+
+import ipaddress
+import os
+from datetime import time
+from pathlib import Path
+from typing import Any, Literal
+
+import yaml
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    SecretStr,
+    ValidationError,
+    field_validator,
+    model_validator,
+)
+from pydantic_settings import (
+    BaseSettings,
+    PydanticBaseSettingsSource,
+    SettingsConfigDict,
+)
+
+from homeguard.domain.enums import EnvironmentMode
+
+_VALID_TRANSCRIPT_TTLS: frozenset[int] = frozenset({0, 7, 14, 30})
+_VALID_STANDARD_TRANSCRIPT_TTLS: frozenset[int] = frozenset({7, 14, 30})
+
+
+class ConfigurationError(ValueError):
+    """Raised when configuration file loading or validation fails."""
+
+
+class AppSettings(BaseModel):
+    """Core application and Phase 1 loopback-only network binding settings."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    environment: EnvironmentMode = Field(
+        default=EnvironmentMode.DEVELOPMENT,
+        description="Provisional runtime environment mode.",
+    )
+    bind_host: str = Field(
+        default="127.0.0.1",
+        description="Loopback bind host; LAN exposure is gated until Phase 7 security controls.",
+    )
+    port: int = Field(
+        default=8443,
+        ge=1,
+        le=65535,
+        description="Local service port.",
+    )
+    log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR"] = Field(
+        default="INFO",
+        description="Structured local log verbosity.",
+    )
+
+    @field_validator("bind_host")
+    @classmethod
+    def _validate_loopback_only(cls, value: str) -> str:
+        candidate = value.strip()
+        if candidate == "localhost":
+            return candidate
+        try:
+            ip = ipaddress.ip_address(candidate)
+        except ValueError as exc:
+            raise ValueError(
+                f"Invalid bind_host '{value}': Phase 1 permits only loopback addresses "
+                "(127.0.0.1, ::1, localhost)."
+            ) from exc
+        if not ip.is_loopback:
+            raise ValueError(
+                f"Non-loopback bind_host '{value}' is rejected in Phase 1: LAN exposure "
+                "remains gated until Phase 7 security controls (TLS/Auth/CSRF/RBAC) are built."
+            )
+        return candidate
+
+
+class TaskDefaultsSettings(BaseModel):
+    """Provisional task and reminder policy bounds (pending final client approval)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    reminder_interval_sec: int = Field(
+        default=180,
+        ge=60,
+        description="Provisional default reminder interval in seconds (hard minimum: 60).",
+    )
+    max_reminders: int = Field(
+        default=3,
+        ge=1,
+        le=5,
+        description="Provisional max reminders per step (hard range: 1 to 5).",
+    )
+    evening_cutoff: time = Field(
+        default=time(20, 30),
+        description="Provisional local evening reminder cutoff time (default 20:30).",
+    )
+    help_idle_timeout_sec: int = Field(
+        default=300,
+        ge=60,
+        description="Provisional idle timeout for HELP_INTERRUPT before escalation.",
+    )
+    demo_routine_steps: tuple[str, ...] = Field(
+        default=(
+            "Put your backpack in its place",
+            "Wash your hands",
+            "Drink some water",
+        ),
+        min_length=1,
+        max_length=10,
+        description="Configurable Phase 4 MVP demo routine task titles.",
+    )
+
+    @field_validator("evening_cutoff", mode="before")
+    @classmethod
+    def _reject_non_time_primitives(cls, value: Any) -> Any:
+        if isinstance(value, bool | int | float):
+            raise ValueError(
+                "evening_cutoff must be a valid HH:MM[:SS] time string or datetime.time."
+            )
+        if isinstance(value, str):
+            stripped = value.strip()
+            parts = stripped.split(":")
+            if len(parts) not in (2, 3) or not all(p.isdigit() for p in parts):
+                raise ValueError(
+                    f"Invalid evening_cutoff '{value}': expected HH:MM or HH:MM:SS."
+                )
+        return value
+
+
+class CaregiverPolicySettings(BaseModel):
+    """Fail-closed caregiver authorization defaults (all denied until client approval)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    caregiver_accounts_enabled: bool = Field(
+        default=False,
+        description="Provisional flag; requires client approval before enabling caregiver role.",
+    )
+    allow_arrival_confirmation: bool = Field(
+        default=False,
+        description="Requires client approval; denied by default.",
+    )
+    allow_task_skip_or_verify: bool = Field(
+        default=False,
+        description="Requires client approval; denied by default.",
+    )
+    allow_pause_resume: bool = Field(
+        default=False,
+        description="Requires client approval; denied by default.",
+    )
+    allow_emergency_ack: bool = Field(
+        default=False,
+        description="Requires client approval; denied by default.",
+    )
+
+    @model_validator(mode="after")
+    def _enforce_disabled_parent_flag(self) -> CaregiverPolicySettings:
+        if not self.caregiver_accounts_enabled and (
+            self.allow_arrival_confirmation
+            or self.allow_task_skip_or_verify
+            or self.allow_pause_resume
+            or self.allow_emergency_ack
+        ):
+            raise ValueError(
+                "Caregiver permissions cannot be enabled when caregiver_accounts_enabled is False."
+            )
+        return self
+
+
+class PrivacySettings(BaseModel):
+    """Audio, transcript, and structured-history retention boundaries."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    audio_recording_retention_seconds: int = Field(
+        default=0,
+        description="v1 hard requirement: 0 seconds (zero raw audio persisted to disk).",
+    )
+    zero_transcript_mode: bool = Field(
+        default=True,
+        description="Provisional default discarding child transcripts immediately after NLU.",
+    )
+    transcript_ttl_days: int = Field(
+        default=0,
+        description="Transcript retention TTL in days (0 under Zero-Transcript, or 7/14/30).",
+    )
+    retain_emergency_trigger_phrase_opt_in: bool = Field(
+        default=False,
+        description="Explicit parent opt-in for single emergency voice phrase (default False).",
+    )
+    structured_history_retention_approved: bool = Field(
+        default=False,
+        description="Client approval gate for automated structured SESSION_EVENTS retention.",
+    )
+    structured_history_ttl_days: int | None = Field(
+        default=None,
+        description="Must remain None until structured_history_retention_approved is True.",
+    )
+
+    @field_validator("audio_recording_retention_seconds")
+    @classmethod
+    def _require_zero_audio_retention(cls, value: int) -> int:
+        if value != 0:
+            raise ValueError(
+                "v1 architecture prohibits saving raw audio to disk: "
+                "audio_recording_retention_seconds must be 0."
+            )
+        return value
+
+    @field_validator("transcript_ttl_days")
+    @classmethod
+    def _validate_transcript_ttl(cls, value: int) -> int:
+        if value not in _VALID_TRANSCRIPT_TTLS:
+            raise ValueError(
+                f"Invalid transcript_ttl_days={value}: allowed values are 0, 7, 14, or 30."
+            )
+        return value
+
+    @model_validator(mode="after")
+    def _validate_cross_privacy_rules(self) -> PrivacySettings:
+        if (
+            not self.zero_transcript_mode
+            and self.transcript_ttl_days not in _VALID_STANDARD_TRANSCRIPT_TTLS
+        ):
+            raise ValueError(
+                "When zero_transcript_mode is False, transcript_ttl_days must be 7, 14, or 30."
+            )
+        if (
+            self.zero_transcript_mode
+            and not self.retain_emergency_trigger_phrase_opt_in
+            and self.transcript_ttl_days != 0
+        ):
+            raise ValueError(
+                "When zero_transcript_mode is True and emergency phrase opt-in is False, "
+                "transcript_ttl_days must be 0."
+            )
+        if (
+            self.structured_history_ttl_days is not None
+            and not self.structured_history_retention_approved
+        ):
+            raise ValueError(
+                "structured_history_ttl_days cannot be set before explicit client sign-off "
+                "(structured_history_retention_approved=True)."
+            )
+        if self.structured_history_ttl_days is not None and self.structured_history_ttl_days <= 0:
+            raise ValueError("structured_history_ttl_days must be positive when configured.")
+        return self
+
+
+class _DictSettingsSource(PydanticBaseSettingsSource):
+    """In-memory dictionary source used for YAML config and flat env bridge."""
+
+    def __init__(self, settings_cls: type[BaseSettings], data: dict[str, Any]) -> None:
+        super().__init__(settings_cls)
+        self._data = data
+
+    def get_field_value(self, field: Any, field_name: str) -> tuple[Any, str, bool]:
+        value = self._data.get(field_name)
+        return value, field_name, False
+
+    def __call__(self) -> dict[str, Any]:
+        return dict(self._data)
+
+
+def _read_yaml_file(path: Path) -> dict[str, Any]:
+    if not path.exists():
+        raise ConfigurationError(f"Configuration file not found: {path}")
+    try:
+        raw = yaml.safe_load(path.read_text(encoding="utf-8"))
+    except yaml.YAMLError as exc:
+        raise ConfigurationError(f"Malformed YAML in configuration file {path}: {exc}") from exc
+    if raw is None:
+        return {}
+    if not isinstance(raw, dict):
+        raise ConfigurationError(
+            f"Configuration file {path} must contain a top-level YAML mapping."
+        )
+    return {str(k): v for k, v in raw.items()}
+
+
+def _build_flat_env_bridge() -> dict[str, Any]:
+    """Support `.env.example` top-level keys without masking nested `HOMEGUARD_APP__*`."""
+    app_overrides: dict[str, Any] = {}
+    if "HOMEGUARD_ENV" in os.environ and "HOMEGUARD_APP__ENVIRONMENT" not in os.environ:
+        app_overrides["environment"] = os.environ["HOMEGUARD_ENV"]
+    if "HOMEGUARD_BIND_HOST" in os.environ and "HOMEGUARD_APP__BIND_HOST" not in os.environ:
+        app_overrides["bind_host"] = os.environ["HOMEGUARD_BIND_HOST"]
+    if "HOMEGUARD_PORT" in os.environ and "HOMEGUARD_APP__PORT" not in os.environ:
+        app_overrides["port"] = os.environ["HOMEGUARD_PORT"]
+
+    data: dict[str, Any] = {}
+    if app_overrides:
+        data["app"] = app_overrides
+    if "HOMEGUARD_DEV_DB_KEY_PLACEHOLDER" in os.environ:
+        data["dev_db_key_placeholder"] = os.environ["HOMEGUARD_DEV_DB_KEY_PLACEHOLDER"]
+    return data
+
+
+class PersistenceSettings(BaseModel):
+    """Phase 2 encrypted persistence, backup pruning, and storage monitor settings."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    data_dir: Path | None = Field(
+        default=None,
+        description="Root directory for DB, local staging, backups, & rotation state.",
+    )
+    storage_monitor_enabled: bool = Field(
+        default=True,
+        description="Enable periodic StorageMonitor background remediation task.",
+    )
+    storage_monitor_interval_sec: float = Field(
+        default=900.0,
+        ge=0.05,
+        le=86400.0,
+        description="Storage monitor evaluation interval in seconds.",
+    )
+    storage_high_water_ratio: float = Field(
+        default=0.85,
+        gt=0.0,
+        lt=1.0,
+        description="Filesystem ratio above which staging cleanup and backup pruning trigger.",
+    )
+    storage_critical_usage_ratio: float = Field(
+        default=0.98,
+        gt=0.0,
+        le=1.0,
+        description="Filesystem ratio above which storage health fails closed.",
+    )
+    storage_max_prune_count: int = Field(
+        default=10,
+        ge=1,
+        le=1000,
+        description="Maximum verified backup pairs deleted per automatic prune cycle.",
+    )
+    storage_max_prune_seconds: float = Field(
+        default=10.0,
+        gt=0.0,
+        le=300.0,
+        description="Maximum wall-clock time budget per automatic prune cycle.",
+    )
+
+    @model_validator(mode="after")
+    def _validate_thresholds(self) -> PersistenceSettings:
+        if self.storage_critical_usage_ratio <= self.storage_high_water_ratio:
+            raise ValueError(
+                "storage_critical_usage_ratio must exceed storage_high_water_ratio."
+            )
+        return self
+
+
+class AdaptersSettings(BaseModel):
+    """Phase 3 smart-door and physical-button adapter configuration."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    door_debounce_ms: int = Field(
+        default=750,
+        ge=500,
+        le=1500,
+        description="Contact debouncing window in milliseconds (500-1500 ms).",
+    )
+    door_reentry_cooldown_seconds: float = Field(
+        default=120.0,
+        ge=0.0,
+        le=3600.0,
+        description="Active-session re-entry cooldown window in seconds (default 120s).",
+    )
+    door_heartbeat_timeout_seconds: float = Field(
+        default=300.0,
+        gt=0.0,
+        le=3600.0,
+        description="Heartbeat age threshold in seconds before DOOR_ADAPTER_OFFLINE.",
+    )
+    button_long_press_threshold_ms: float = Field(
+        default=3000.0,
+        ge=1000.0,
+        le=15000.0,
+        description="Minimum physical hold duration in ms for emergency long-press.",
+    )
+    enable_dev_simulator: bool | None = Field(
+        default=None,
+        description=(
+            "Controls dev simulator endpoints and adapters. Defaults to enabled in "
+            "DEVELOPMENT/TEST and disabled/forbidden in LOCAL_APPLIANCE."
+        ),
+    )
+
+
+class SecuritySettings(BaseModel):
+    """Phase 7 parent authentication, session expiry, step-up, and TLS 1.3 settings."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    tls_enabled: bool = Field(
+        default=False,
+        description="Enable TLS 1.3 serving using local cert/key files.",
+    )
+    tls_cert_path: Path | None = Field(
+        default=None,
+        description="Local TLS certificate PEM path when tls_enabled is True.",
+    )
+    tls_key_path: Path | None = Field(
+        default=None,
+        description="Local TLS private key PEM path when tls_enabled is True.",
+    )
+    session_idle_timeout_sec: int = Field(
+        default=1800,
+        ge=60,
+        le=86400,
+        description="Authenticated parent session idle expiration (default 30 min).",
+    )
+    session_max_lifetime_sec: int = Field(
+        default=43200,
+        ge=300,
+        le=86400,
+        description="Authenticated parent session max lifetime (default 12 h).",
+    )
+    step_up_ttl_sec: int = Field(
+        default=300,
+        ge=30,
+        le=900,
+        description="Step-up re-authentication TTL for critical actions (default 5 min).",
+    )
+    dev_bootstrap_admin_username: str = Field(
+        default="parent",
+        min_length=1,
+        description="Dev/test initial ADMIN_PARENT username (never seeded in LOCAL_APPLIANCE).",
+    )
+    dev_bootstrap_admin_password: str | None = Field(
+        default=None,
+        exclude=True,
+        repr=False,
+        description="Optional dev/test initial password (forbidden in LOCAL_APPLIANCE).",
+    )
+
+    @model_validator(mode="after")
+    def _validate_tls_paths(self) -> SecuritySettings:
+        if self.tls_enabled and (self.tls_cert_path is None or self.tls_key_path is None):
+            raise ValueError(
+                "tls_cert_path and tls_key_path are required when security.tls_enabled is True."
+            )
+        return self
+
+
+class HomeguardSettings(BaseSettings):
+    """Top-level validated settings for HOMEGUARD AI."""
+
+    model_config = SettingsConfigDict(
+        env_prefix="HOMEGUARD_",
+        env_nested_delimiter="__",
+        extra="forbid",
+    )
+
+    app: AppSettings = Field(default_factory=AppSettings)
+    tasks: TaskDefaultsSettings = Field(default_factory=TaskDefaultsSettings)
+    caregiver_policy: CaregiverPolicySettings = Field(default_factory=CaregiverPolicySettings)
+    privacy: PrivacySettings = Field(default_factory=PrivacySettings)
+    persistence: PersistenceSettings = Field(default_factory=PersistenceSettings)
+    adapters: AdaptersSettings = Field(default_factory=AdaptersSettings)
+    security: SecuritySettings = Field(default_factory=SecuritySettings)
+    dev_db_key_placeholder: SecretStr | None = Field(default=None, exclude=True, repr=False)
+    config_file: Path | None = Field(default=None, exclude=True)
+
+    @model_validator(mode="after")
+    def _validate_simulator_environment_boundary(self) -> HomeguardSettings:
+        if (
+            self.app.environment == EnvironmentMode.LOCAL_APPLIANCE
+            and self.adapters.enable_dev_simulator is True
+        ):
+            raise ValueError("Dev simulator cannot be enabled in LOCAL_APPLIANCE mode.")
+        if (
+            self.app.environment == EnvironmentMode.LOCAL_APPLIANCE
+            and self.security.dev_bootstrap_admin_password is not None
+        ):
+            raise ValueError(
+                "dev_bootstrap_admin_password cannot be configured in LOCAL_APPLIANCE mode."
+            )
+        return self
+
+    @property
+    def is_dev_simulator_enabled(self) -> bool:
+        """Return True only in DEVELOPMENT/TEST when simulator controls are enabled."""
+        if self.app.environment not in (EnvironmentMode.DEVELOPMENT, EnvironmentMode.TEST):
+            return False
+        return self.adapters.enable_dev_simulator is not False
+
+
+def load_settings(config_path: Path | str | None = None) -> HomeguardSettings:
+    """Load settings from optional YAML file plus HOMEGUARD_* env overrides."""
+    resolved_path: Path | None = None
+    if config_path is not None:
+        resolved_path = Path(config_path)
+    elif env_cfg := os.environ.get("HOMEGUARD_CONFIG_FILE"):
+        resolved_path = Path(env_cfg)
+
+    yaml_data = _read_yaml_file(resolved_path) if resolved_path is not None else {}
+    flat_env_data = _build_flat_env_bridge()
+
+    class _ConfiguredSettings(HomeguardSettings):
+        @classmethod
+        def settings_customise_sources(
+            cls,
+            settings_cls: type[BaseSettings],
+            init_settings: PydanticBaseSettingsSource,
+            env_settings: PydanticBaseSettingsSource,
+            dotenv_settings: PydanticBaseSettingsSource,
+            file_secret_settings: PydanticBaseSettingsSource,
+        ) -> tuple[PydanticBaseSettingsSource, ...]:
+            return (
+                init_settings,
+                env_settings,
+                _DictSettingsSource(settings_cls, flat_env_data),
+                _DictSettingsSource(settings_cls, yaml_data),
+                file_secret_settings,
+            )
+
+    try:
+        return _ConfiguredSettings(config_file=resolved_path)
+    except ValidationError as exc:
+        raise ConfigurationError(f"Invalid HOMEGUARD configuration: {exc}") from exc
