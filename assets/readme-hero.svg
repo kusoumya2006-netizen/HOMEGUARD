@@ -1,0 +1,69 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="620" viewBox="0 0 1600 620" role="img" aria-labelledby="title desc">
+  <title id="title">HOMEGUARD AI</title>
+  <desc id="desc">A calm premium illustration of a warm, welcoming home doorway with a simple routine checklist and the tagline Local-first home-entry and routine companion.</desc>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#F5F0E8"/>
+      <stop offset="1" stop-color="#E9DFD2"/>
+    </linearGradient>
+    <linearGradient id="door" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#393633"/>
+      <stop offset="1" stop-color="#1F1E1C"/>
+    </linearGradient>
+    <filter id="shadow" x="-30%" y="-30%" width="160%" height="170%">
+      <feDropShadow dx="0" dy="22" stdDeviation="24" flood-color="#45392F" flood-opacity=".13"/>
+    </filter>
+  </defs>
+  <rect width="1600" height="620" rx="28" fill="url(#bg)"/>
+  <circle cx="1390" cy="90" r="190" fill="#D7B69D" opacity=".22"/>
+  <circle cx="130" cy="560" r="230" fill="#B96F50" opacity=".07"/>
+  <path d="M0 492 C270 452 390 545 650 510 S1120 435 1600 500 V620 H0Z" fill="#DED2C3" opacity=".58"/>
+  <g transform="translate(170 120)">
+    <text x="0" y="0" fill="#A75F45" font-family="Arial, Helvetica, sans-serif" font-size="18" font-weight="700" letter-spacing="6">A CALMER WAY HOME</text>
+    <text x="0" y="112" fill="#242321" font-family="Georgia, 'Times New Roman', serif" font-size="92" font-weight="700" letter-spacing="-3">HOMEGUARD</text>
+    <text x="5" y="174" fill="#A75F45" font-family="Arial, Helvetica, sans-serif" font-size="34" font-weight="700" letter-spacing="12">AI</text>
+    <path d="M5 220 H470" stroke="#B96F50" stroke-width="2" opacity=".7"/>
+    <text x="0" y="278" fill="#4B4640" font-family="Arial, Helvetica, sans-serif" font-size="25">Local-first home-entry</text>
+    <text x="0" y="316" fill="#4B4640" font-family="Arial, Helvetica, sans-serif" font-size="25">and routine companion.</text>
+    <g transform="translate(0 380)">
+      <rect width="180" height="42" rx="21" fill="#242321"/>
+      <text x="90" y="27" fill="#F5F0E8" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="13" font-weight="700" letter-spacing="2">PRIVACY FIRST</text>
+      <rect x="194" width="190" height="42" rx="21" fill="#E7D5C6"/>
+      <text x="289" y="27" fill="#55463C" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="13" font-weight="700" letter-spacing="2">PARENT IN LOOP</text>
+    </g>
+  </g>
+  <g transform="translate(1000 72)" filter="url(#shadow)">
+    <rect x="0" y="0" width="410" height="480" rx="22" fill="#FCFAF6"/>
+    <rect x="34" y="30" width="342" height="54" rx="12" fill="#F0E8DE"/>
+    <circle cx="62" cy="57" r="8" fill="#B96F50"/>
+    <text x="84" y="63" fill="#37332F" font-family="Arial, Helvetica, sans-serif" font-size="15" font-weight="700" letter-spacing="2">AFTER-SCHOOL ROUTINE</text>
+    <g transform="translate(36 120)" font-family="Arial, Helvetica, sans-serif">
+      <g>
+        <circle cx="18" cy="17" r="16" fill="#EAD8CB"/><path d="M11 17 l5 5 10 -12" fill="none" stroke="#A75F45" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+        <text x="52" y="23" font-size="18" fill="#393633">Put your backpack away</text>
+        <path d="M52 46 H334" stroke="#E8E0D7"/>
+      </g>
+      <g transform="translate(0 76)">
+        <circle cx="18" cy="17" r="16" fill="#EAD8CB"/><path d="M11 17 l5 5 10 -12" fill="none" stroke="#A75F45" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+        <text x="52" y="23" font-size="18" fill="#393633">Wash your hands</text>
+        <path d="M52 46 H334" stroke="#E8E0D7"/>
+      </g>
+      <g transform="translate(0 152)">
+        <circle cx="18" cy="17" r="16" fill="#F0ECE5" stroke="#D8CFC5"/>
+        <text x="52" y="23" font-size="18" fill="#393633">Wash your lunchbox</text>
+        <path d="M52 46 H334" stroke="#E8E0D7"/>
+      </g>
+      <g transform="translate(0 228)">
+        <circle cx="18" cy="17" r="16" fill="#F0ECE5" stroke="#D8CFC5"/>
+        <text x="52" y="23" font-size="18" fill="#393633">Take a bath</text>
+        <path d="M52 46 H334" stroke="#E8E0D7"/>
+      </g>
+      <g transform="translate(0 304)">
+        <circle cx="18" cy="17" r="16" fill="#F0ECE5" stroke="#D8CFC5"/>
+        <text x="52" y="23" font-size="18" fill="#393633">Drink some water</text>
+      </g>
+    </g>
+    <rect x="34" y="428" width="342" height="1" fill="#E8E0D7"/>
+    <text x="36" y="458" fill="#A75F45" font-size="12" font-weight="700" letter-spacing="2" font-family="Arial, Helvetica, sans-serif">SMALL STEPS. CLEARER ROUTINES.</text>
+  </g>
+</svg>
