@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 from contextlib import suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -10,6 +11,7 @@ from pathlib import Path
 from typing import Literal
 from uuid import uuid4
 
+from homeguard.config.logging import log_diagnostic
 from homeguard.domain.enums import Role
 from homeguard.persistence.connection import (
     PrimaryWriterCoordinator,
@@ -19,6 +21,70 @@ from homeguard.persistence.connection import (
 from homeguard.persistence.errors import PersistenceError
 from homeguard.persistence.keys import KeyProvider
 from homeguard.persistence.session_repository import build_transition_idempotency_key
+
+logger = logging.getLogger(__name__)
+
+
+def _classify_sqlcipher_write_error(
+    exc: Exception,
+    *,
+    operation: str,
+    correlation_id: str,
+) -> PersistenceError:
+    """Map raw SQLCipher exceptions to deterministic PersistenceError codes without PII."""
+    exc_name = type(exc).__name__
+    msg_lower = str(exc).lower()
+    if (
+        exc_name == "IntegrityError"
+        or "constraint failed" in msg_lower
+        or "unique constraint" in msg_lower
+    ):
+        error_code = "DB_CONSTRAINT_VIOLATION"
+        log_diagnostic(
+            logger,
+            logging.WARNING,
+            "security_audit",
+            fields={
+                "correlation_id": correlation_id,
+                "error_code": error_code,
+                "outcome": "rejected",
+            },
+        )
+        return PersistenceError(
+            f"{operation} violated a database constraint ({correlation_id}).",
+            error_code=error_code,
+        )
+    if "locked" in msg_lower or "busy" in msg_lower:
+        error_code = "DB_LOCKED"
+        log_diagnostic(
+            logger,
+            logging.WARNING,
+            "security_audit",
+            fields={
+                "correlation_id": correlation_id,
+                "error_code": error_code,
+                "outcome": "failed",
+            },
+        )
+        return PersistenceError(
+            f"{operation} blocked: encrypted storage temporarily busy ({correlation_id}).",
+            error_code=error_code,
+        )
+    error_code = "DB_WRITE_FAILED"
+    log_diagnostic(
+        logger,
+        logging.ERROR,
+        "security_audit",
+        fields={
+            "correlation_id": correlation_id,
+            "error_code": error_code,
+            "outcome": "failed",
+        },
+    )
+    return PersistenceError(
+        f"{operation} failed during encrypted write ({correlation_id}).",
+        error_code=error_code,
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -99,8 +165,26 @@ class AuthRepository:
 
         with self._writer_coordinator.acquire():
             conn = self._open_conn(readonly=False)
+            correlation_id = f"corr-{uuid4().hex[:12]}"
             try:
                 conn.execute("BEGIN IMMEDIATE;")
+                existing = conn.execute(
+                    "SELECT id, active FROM PARENT_ACCOUNTS WHERE lower(username) = lower(?);",
+                    (clean_user,),
+                ).fetchone()
+                if existing is not None:
+                    is_active = bool(int(existing[1]))
+                    if is_active:
+                        raise PersistenceError(
+                            "An active household account with this username already exists.",
+                            error_code="ACCOUNT_USERNAME_EXISTS",
+                        )
+                    raise PersistenceError(
+                        "This username belongs to a previously removed household account "
+                        "and cannot be reused to preserve audit history. "
+                        "Please choose a different username.",
+                        error_code="ACCOUNT_USERNAME_RETIRED",
+                    )
                 conn.execute(
                     """
                     INSERT INTO PARENT_ACCOUNTS (
@@ -153,9 +237,10 @@ class AuthRepository:
                 with suppress(Exception):
                     if conn.in_transaction:
                         conn.rollback()
-                raise PersistenceError(
-                    f"Failed to create account {clean_user!r}: {exc}",
-                    error_code="DB_WRITE_FAILED",
+                raise _classify_sqlcipher_write_error(
+                    exc,
+                    operation="Account creation",
+                    correlation_id=correlation_id,
                 ) from exc
             finally:
                 conn.close()
@@ -403,9 +488,10 @@ class AuthRepository:
                 with suppress(Exception):
                     if conn.in_transaction:
                         conn.rollback()
-                raise PersistenceError(
-                    f"Failed to deactivate household account: {exc}",
-                    error_code="DB_WRITE_FAILED",
+                raise _classify_sqlcipher_write_error(
+                    exc,
+                    operation="Account removal",
+                    correlation_id=f"corr-{uuid4().hex[:12]}",
                 ) from exc
             finally:
                 conn.close()

@@ -1008,6 +1008,24 @@ test("setupOwnTotp rejects legacy single-step responses and Settings shows step-
     expiredStepUpSettings,
     /Confirm your password under Session Security to enable, rotate, or disable two-factor authentication/,
   );
+  assert.doesNotMatch(
+    expiredStepUpSettings,
+    /disabled=""[^>]*>Enable two-factor authentication/,
+  );
+
+  // Two-phase response omitting separate manual_secret extracts secret from provisioning URI
+  const compatClient = new HomeguardParentApiClient(async () => {
+    return new Response(
+      JSON.stringify({
+        pending_id: "pend-compat-1",
+        totp_provisioning_uri: "otpauth://totp/HOMEGUARD%20AI%3Aparent?secret=JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP",
+        totp_enabled: false,
+      }),
+      { status: 200, headers: { "Content-Type": "application/json" } },
+    );
+  });
+  const compatPending = await compatClient.setupOwnTotp();
+  assert.equal(compatPending.manual_secret, "JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP");
 });
 
 test("SignInView hides TOTP until challenged and SettingsView renders full TOTP lifecycle statuses", async () => {
@@ -1195,6 +1213,16 @@ test("SettingsView shows Remove only on caregivers, renders removal dialog, and 
           totp_status: "TOTP_ENABLED",
           created_at_utc: "2026-12-08T01:00:00Z",
         },
+        {
+          account_id: "cg-removed",
+          username: "former-nanny",
+          role: "CAREGIVER",
+          active: false,
+          totp_enabled: false,
+          totp_required: false,
+          totp_status: "NOT_ENROLLED",
+          created_at_utc: "2026-12-08T00:30:00Z",
+        },
       ],
       pendingTotp: null,
       lastBackupResult: null,
@@ -1211,6 +1239,26 @@ test("SettingsView shows Remove only on caregivers, renders removal dialog, and 
 
   assert.match(settingsHtml, /aria-label="Remove nanny-alice"/);
   assert.doesNotMatch(settingsHtml, /aria-label="Remove parent"/);
+  assert.doesNotMatch(settingsHtml, /former-nanny/);
+
+  const dialogBusyHtml = renderToStaticMarkup(
+    createElement(RemoveMemberConfirmDialog, {
+      member: {
+        account_id: "cg-1",
+        username: "nanny-alice",
+        role: "CAREGIVER",
+        active: true,
+        totp_enabled: true,
+        totp_required: true,
+        totp_status: "TOTP_ENABLED",
+        created_at_utc: "2026-12-08T01:00:00Z",
+      },
+      busy: true,
+      onCancel: () => {},
+      onConfirm: () => {},
+    }),
+  );
+  assert.match(dialogBusyHtml, /Removing\.\.\./);
 
   const dialogHtml = renderToStaticMarkup(
     createElement(RemoveMemberConfirmDialog, {

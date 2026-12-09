@@ -5,9 +5,10 @@ from __future__ import annotations
 import logging
 from contextlib import suppress
 from typing import Annotated, Literal
+from uuid import uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from homeguard.config.logging import log_diagnostic
 from homeguard.config.settings import HomeguardSettings
@@ -133,6 +134,14 @@ class CreateAccountRequest(BaseModel):
     password: str = Field(min_length=8, max_length=256)
     role: Role
     enable_totp: bool = False
+
+    @field_validator("username")
+    @classmethod
+    def _validate_clean_username(cls, value: str) -> str:
+        clean = value.strip()
+        if len(clean) < 2:
+            raise ValueError("Username must be at least 2 non-whitespace characters.")
+        return clean
 
 
 class AuthSessionResponse(BaseModel):
@@ -546,9 +555,20 @@ async def remove_account(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail=str(exc),
             ) from exc
+        correlation_id = f"corr-{uuid4().hex[:12]}"
+        log_diagnostic(
+            logger,
+            logging.ERROR,
+            "security_audit",
+            fields={
+                "correlation_id": correlation_id,
+                "error_code": exc.error_code,
+                "outcome": "failed",
+            },
+        )
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail=f"Could not remove household account: {exc.error_code}",
+            detail=f"Could not remove household account ({correlation_id}): {exc.error_code}",
         ) from exc
 
     revoked_sessions = store.revoke_account_sessions(removed_account.id)
@@ -594,11 +614,55 @@ async def create_account(
             source_ip=_client_ip(request),
         )
     except PersistenceError as exc:
+        correlation_id = f"corr-{uuid4().hex[:12]}"
+        if exc.error_code in {
+            "ACCOUNT_USERNAME_EXISTS",
+            "ACCOUNT_USERNAME_RETIRED",
+            "DB_CONSTRAINT_VIOLATION",
+        }:
+            _audit_auth_event(
+                repo,
+                actor_id=session.account_id,
+                actor_role=session.role,
+                source_ip=_client_ip(request),
+                action="AUTH_ACCOUNT_CREATE",
+                target_id="account",
+                outcome="DENIED",
+                detail_flag=exc.error_code.lower(),
+            )
+            log_diagnostic(
+                logger,
+                logging.WARNING,
+                "security_audit",
+                fields={
+                    "correlation_id": correlation_id,
+                    "error_code": exc.error_code,
+                    "outcome": "rejected",
+                },
+            )
+            detail_msg = (
+                str(exc)
+                if exc.error_code in {"ACCOUNT_USERNAME_EXISTS", "ACCOUNT_USERNAME_RETIRED"}
+                else "Could not create account: username or account constraint conflict."
+            )
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=detail_msg,
+            ) from exc
+
+        log_diagnostic(
+            logger,
+            logging.ERROR,
+            "security_audit",
+            fields={
+                "correlation_id": correlation_id,
+                "error_code": exc.error_code,
+                "outcome": "failed",
+            },
+        )
         raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT
-            if exc.error_code == "DB_CONSTRAINT_VIOLATION"
-            else status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail=f"Could not create account: {exc.error_code}",
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=f"Could not create account ({correlation_id}): {exc.error_code}",
         ) from exc
 
     return AccountSummaryResponse(

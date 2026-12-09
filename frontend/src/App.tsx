@@ -139,18 +139,18 @@ export function App() {
       setConnectionStatus("connected");
 
       if (me.role === "ADMIN_PARENT" && me.step_up_valid) {
-        try {
-          const [logs, acctList] = await Promise.all([
-            parentClient.getAuditLogs(50),
-            parentClient.listAccounts(),
-          ]);
-          if (pollGenRef.current !== startGen) {
-            return;
-          }
-          setAuditLogs(logs);
-          setAccounts(acctList);
-        } catch {
-          // Non-fatal if step-up just expired concurrently
+        const [logsRes, acctsRes] = await Promise.allSettled([
+          parentClient.getAuditLogs(50),
+          parentClient.listAccounts(),
+        ]);
+        if (pollGenRef.current !== startGen) {
+          return;
+        }
+        if (logsRes.status === "fulfilled") {
+          setAuditLogs(logsRes.value);
+        }
+        if (acctsRes.status === "fulfilled") {
+          setAccounts(acctsRes.value);
         }
       }
     } catch (err) {
@@ -245,14 +245,17 @@ export function App() {
   }, [authSession?.account_id, refreshParent, refreshSystemAndDev]);
 
   const runAction = useCallback(
-    async (label: string, fn: () => Promise<unknown>) => {
+    async (label: string, fn: () => Promise<unknown>): Promise<boolean> => {
+      let succeeded = false;
       await singleFlightRef.current.run(async () => {
+        pollGenRef.current += 1;
         setBusy(true);
         setError(null);
         setFeedback(null);
         try {
           await fn();
           setFeedback(`${label} completed.`);
+          succeeded = true;
         } catch (err) {
           if (
             err instanceof ApiRequestError &&
@@ -270,6 +273,7 @@ export function App() {
           setBusy(false);
         }
       });
+      return succeeded;
     },
     [refreshParent, refreshSystemAndDev],
   );
@@ -482,7 +486,7 @@ export function App() {
           <div className="hg-alert-banner hg-alert-banner-warn" role="alert" style={{ marginBottom: "1rem" }}>
             <span>{error}</span>
             <button type="button" className="hg-btn hg-btn-ghost" onClick={() => setError(null)}>
-              Dismiss
+              Dismiss notice
             </button>
           </div>
         ) : null}
@@ -491,7 +495,7 @@ export function App() {
           <div className="hg-alert-banner hg-alert-banner-ok" role="status" style={{ marginBottom: "1rem" }}>
             <span>{feedback}</span>
             <button type="button" className="hg-btn hg-btn-ghost" onClick={() => setFeedback(null)}>
-              Dismiss
+              Dismiss notice
             </button>
           </div>
         ) : null}
@@ -608,6 +612,13 @@ export function App() {
                 setPendingTotp(pending);
               })
             }
+            onStepUpAndSetupTotp={(pw, totp) =>
+              void runAction("Verify identity & prepare two-factor setup", async () => {
+                await parentClient.stepUp(pw, totp);
+                const pending = await parentClient.setupOwnTotp();
+                setPendingTotp(pending);
+              })
+            }
             onConfirmTotp={(pendingId, totpCode, confirmReplace) =>
               void runAction("Activate two-factor authentication", async () => {
                 await parentClient.confirmOwnTotp(pendingId, totpCode, confirmReplace);
@@ -627,13 +638,20 @@ export function App() {
               })
             }
             onCreateAccount={(u, p, r: Role, totp) =>
-              void runAction("Create household account", async () => {
-                await parentClient.createAccount(u, p, r, totp);
+              runAction(`Create household account ${u.trim()}`, async () => {
+                const created = await parentClient.createAccount(u.trim(), p, r, totp);
+                setAccounts((prev) => [
+                  ...prev.filter((item) => item.account_id !== created.account_id),
+                  created,
+                ]);
               })
             }
             onRemoveAccount={(accountId, username) =>
-              void runAction(`Remove household member ${username}`, async () => {
-                await parentClient.removeAccount(accountId);
+              runAction(`Remove household member ${username}`, async () => {
+                const removed = await parentClient.removeAccount(accountId);
+                setAccounts((prev) =>
+                  prev.filter((item) => item.account_id !== removed.account_id),
+                );
               })
             }
             onLogout={() =>

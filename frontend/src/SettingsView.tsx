@@ -23,11 +23,17 @@ export interface SettingsViewProps {
   onExportBackup: () => void;
   onAuthorizeRecovery: () => void;
   onSetupTotp: () => void;
+  onStepUpAndSetupTotp?: (password: string, totpCode: string) => void;
   onConfirmTotp?: (pendingId: string, totpCode: string, confirmReplace: boolean) => void;
   onCancelTotp?: () => void;
   onDisableTotp?: (password: string, totpCode: string) => void;
-  onCreateAccount: (username: string, password: string, role: Role, enableTotp: boolean) => void;
-  onRemoveAccount?: (accountId: string, username: string) => void;
+  onCreateAccount: (
+    username: string,
+    password: string,
+    role: Role,
+    enableTotp: boolean,
+  ) => Promise<boolean> | void;
+  onRemoveAccount?: (accountId: string, username: string) => Promise<boolean> | void;
   onLogout: () => void;
 }
 
@@ -81,7 +87,7 @@ export function RemoveMemberConfirmDialog({
             disabled={busy}
             onClick={onConfirm}
           >
-            Confirm removal
+            {busy ? "Removing..." : "Confirm removal"}
           </button>
         </div>
       </div>
@@ -119,6 +125,7 @@ export function SettingsView({
   onExportBackup,
   onAuthorizeRecovery,
   onSetupTotp,
+  onStepUpAndSetupTotp,
   onConfirmTotp,
   onCancelTotp,
   onDisableTotp,
@@ -139,17 +146,38 @@ export function SettingsView({
   const [newRole, setNewRole] = useState<Role>("CAREGIVER");
   const [newEnableTotp, setNewEnableTotp] = useState(false);
   const [pendingRemoval, setPendingRemoval] = useState<AccountSummary | null>(null);
+  const [accountFormError, setAccountFormError] = useState<string | null>(null);
+  const [showTotpStepUpPrompt, setShowTotpStepUpPrompt] = useState(false);
+  const [inlineStepUpPassword, setInlineStepUpPassword] = useState("");
+  const [inlineStepUpTotp, setInlineStepUpTotp] = useState("");
 
-  const qrData = useMemo(() => {
+  const qrResult = useMemo<{
+    qr: { size: number; path: string } | null;
+    error: string | null;
+  }>(() => {
     if (!pendingTotp) {
-      return null;
+      return { qr: null, error: null };
     }
-    const matrix = encodeQrMatrix(pendingTotp.totp_provisioning_uri);
-    return {
-      size: matrix.size,
-      path: buildQrSvgPath(matrix),
-    };
+    try {
+      const matrix = encodeQrMatrix(pendingTotp.totp_provisioning_uri);
+      return {
+        qr: {
+          size: matrix.size,
+          path: buildQrSvgPath(matrix),
+        },
+        error: null,
+      };
+    } catch (err) {
+      return {
+        qr: null,
+        error:
+          err instanceof Error
+            ? `Could not render QR code locally: ${err.message}`
+            : "Could not render QR code locally.",
+      };
+    }
   }, [pendingTotp]);
+  const qrData = qrResult.qr;
 
   const isAdmin = authSession.role === "ADMIN_PARENT";
   const micInfo = describeMicState(snapshot?.mic_state);
@@ -213,12 +241,17 @@ export function SettingsView({
               <button
                 type="button"
                 className="hg-btn hg-btn-primary"
-                disabled={busy || !authSession.step_up_valid}
+                disabled={busy}
                 onClick={() => {
                   setTotpConfirmCode("");
                   setConfirmReplaceTotp(false);
                   setShowManualSecret(false);
                   setShowDisableForm(false);
+                  if (!authSession.step_up_valid) {
+                    setShowTotpStepUpPrompt(true);
+                    return;
+                  }
+                  setShowTotpStepUpPrompt(false);
                   onSetupTotp();
                 }}
               >
@@ -240,7 +273,63 @@ export function SettingsView({
             </button>
           </div>
 
-          {!pendingTotp && !authSession.step_up_valid ? (
+          {!pendingTotp && !authSession.step_up_valid && showTotpStepUpPrompt ? (
+            <form
+              className="hg-totp-setup-box"
+              style={{ marginTop: "0.9rem" }}
+              onSubmit={(e) => {
+                e.preventDefault();
+                if (onStepUpAndSetupTotp) {
+                  onStepUpAndSetupTotp(inlineStepUpPassword, inlineStepUpTotp);
+                } else {
+                  onStepUp(inlineStepUpPassword, inlineStepUpTotp);
+                }
+                setInlineStepUpPassword("");
+                setInlineStepUpTotp("");
+                setShowTotpStepUpPrompt(false);
+              }}
+            >
+              <strong>Step-up verification required</strong>
+              <p className="hg-small" style={{ marginTop: "0.25rem" }}>
+                Confirm your password to reveal the two-factor enrollment QR code.
+              </p>
+              <div className="hg-form-grid">
+                <input
+                  className="hg-input"
+                  type="password"
+                  placeholder="Confirm password"
+                  value={inlineStepUpPassword}
+                  onChange={(e) => setInlineStepUpPassword(e.target.value)}
+                  required
+                />
+                {authSession.totp_enabled ? (
+                  <input
+                    className="hg-input"
+                    placeholder="Current 6-digit authenticator code"
+                    value={inlineStepUpTotp}
+                    onChange={(e) => setInlineStepUpTotp(e.target.value)}
+                    required
+                  />
+                ) : null}
+              </div>
+              <div className="hg-actions">
+                <button type="submit" className="hg-btn hg-btn-primary" disabled={busy}>
+                  Verify &amp; show QR code
+                </button>
+                <button
+                  type="button"
+                  className="hg-btn hg-btn-ghost"
+                  onClick={() => {
+                    setInlineStepUpPassword("");
+                    setInlineStepUpTotp("");
+                    setShowTotpStepUpPrompt(false);
+                  }}
+                >
+                  Cancel
+                </button>
+              </div>
+            </form>
+          ) : !pendingTotp && !authSession.step_up_valid ? (
             <p className="hg-small" style={{ marginTop: "0.55rem" }}>
               Confirm your password under Session Security to enable, rotate, or disable two-factor authentication.
             </p>
@@ -305,7 +394,7 @@ export function SettingsView({
             </form>
           ) : null}
 
-          {pendingTotp && qrData ? (
+          {pendingTotp ? (
             <div className="hg-totp-setup-box" aria-label="Pending two-factor authenticator setup">
               <div className="hg-totp-setup-header">
                 <strong>
@@ -333,25 +422,31 @@ export function SettingsView({
               </p>
 
               <div className="hg-totp-qr-row">
-                <div className="hg-totp-qr-frame">
-                  <svg
-                    role="img"
-                    aria-label="Authenticator setup QR code"
-                    width={176}
-                    height={176}
-                    viewBox={`-4 -4 ${qrData.size + 8} ${qrData.size + 8}`}
-                    shapeRendering="crispEdges"
-                  >
-                    <rect
-                      x={-4}
-                      y={-4}
-                      width={qrData.size + 8}
-                      height={qrData.size + 8}
-                      fill="#ffffff"
-                    />
-                    <path d={qrData.path} fill="#22201d" />
-                  </svg>
-                </div>
+                {qrData ? (
+                  <div className="hg-totp-qr-frame">
+                    <svg
+                      role="img"
+                      aria-label="Authenticator setup QR code"
+                      width={176}
+                      height={176}
+                      viewBox={`-4 -4 ${qrData.size + 8} ${qrData.size + 8}`}
+                      shapeRendering="crispEdges"
+                    >
+                      <rect
+                        x={-4}
+                        y={-4}
+                        width={qrData.size + 8}
+                        height={qrData.size + 8}
+                        fill="#ffffff"
+                      />
+                      <path d={qrData.path} fill="#22201d" />
+                    </svg>
+                  </div>
+                ) : (
+                  <div className="hg-alert-banner hg-alert-banner-warn" role="alert">
+                    <span>{qrResult.error ?? "Unable to display QR code. Use the manual key."}</span>
+                  </div>
+                )}
 
                 <div className="hg-totp-manual-col">
                   <span className="hg-label">Account &amp; Issuer</span>
@@ -593,7 +688,9 @@ export function SettingsView({
           ) : (
             <>
               <div className="hg-task-stack">
-                {accounts.map((acc) => {
+                {accounts
+                  .filter((acc) => acc.active)
+                  .map((acc) => {
                   const statusText = !acc.active
                     ? "Removed"
                     : formatTotpStatusLabel(
@@ -647,20 +744,46 @@ export function SettingsView({
 
               <form
                 style={{ marginTop: "1rem", borderTop: "1px solid var(--hg-border)", paddingTop: "1rem" }}
-                onSubmit={(e) => {
+                onSubmit={async (e) => {
                   e.preventDefault();
-                  onCreateAccount(newUsername, newPassword, newRole, newEnableTotp);
-                  setNewUsername("");
-                  setNewPassword("");
+                  const cleanUsername = newUsername.trim();
+                  if (cleanUsername.length < 2) {
+                    setAccountFormError("Username must be at least 2 characters.");
+                    return;
+                  }
+                  if (newPassword.length < 8) {
+                    setAccountFormError("Password must be at least 8 characters.");
+                    return;
+                  }
+                  setAccountFormError(null);
+                  const ok = await onCreateAccount(
+                    cleanUsername,
+                    newPassword,
+                    newRole,
+                    newEnableTotp,
+                  );
+                  if (ok !== false) {
+                    setNewUsername("");
+                    setNewPassword("");
+                  }
                 }}
               >
                 <strong>Add household account</strong>
+                {accountFormError ? (
+                  <p className="hg-small" role="alert" style={{ color: "var(--hg-crimson)", marginTop: "0.35rem" }}>
+                    {accountFormError}
+                  </p>
+                ) : null}
                 <div className="hg-form-grid">
                   <input
                     className="hg-input"
+                    minLength={2}
                     placeholder="Username"
                     value={newUsername}
-                    onChange={(e) => setNewUsername(e.target.value)}
+                    onChange={(e) => {
+                      setNewUsername(e.target.value);
+                      if (accountFormError) setAccountFormError(null);
+                    }}
                     required
                   />
                   <input
@@ -705,10 +828,10 @@ export function SettingsView({
           member={pendingRemoval}
           busy={busy}
           onCancel={() => setPendingRemoval(null)}
-          onConfirm={() => {
+          onConfirm={async () => {
             const target = pendingRemoval;
+            await onRemoveAccount?.(target.account_id, target.username);
             setPendingRemoval(null);
-            onRemoveAccount?.(target.account_id, target.username);
           }}
         />
       ) : null}

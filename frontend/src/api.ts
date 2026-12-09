@@ -441,8 +441,6 @@ export class HomeguardParentApiClient {
     if (
       typeof res.pending_id !== "string" ||
       !res.pending_id ||
-      typeof res.manual_secret !== "string" ||
-      !res.manual_secret ||
       typeof res.totp_provisioning_uri !== "string" ||
       !res.totp_provisioning_uri
     ) {
@@ -451,10 +449,26 @@ export class HomeguardParentApiClient {
         "Two-phase TOTP setup requires restarting the local HOMEGUARD backend server.",
       );
     }
+    let resolvedSecret =
+      typeof res.manual_secret === "string" ? res.manual_secret.trim() : "";
+    if (!resolvedSecret) {
+      try {
+        resolvedSecret =
+          new URL(res.totp_provisioning_uri).searchParams.get("secret")?.trim() ?? "";
+      } catch {
+        resolvedSecret = "";
+      }
+    }
+    if (!resolvedSecret) {
+      throw new ApiRequestError(
+        502,
+        "Two-phase TOTP setup requires restarting the local HOMEGUARD backend server.",
+      );
+    }
     return {
       pending_id: res.pending_id,
       totp_provisioning_uri: res.totp_provisioning_uri,
-      manual_secret: res.manual_secret,
+      manual_secret: resolvedSecret,
       totp_enabled: Boolean(res.totp_enabled),
       replacing_active: Boolean(res.replacing_active),
       expires_in_seconds:

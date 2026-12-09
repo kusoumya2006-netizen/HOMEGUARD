@@ -998,3 +998,174 @@ def test_household_member_removal_permissions_sessions_totp_and_integrity(
         for secret_val in (cg1_secret, cg2_secret, "CaregiverOne99!", "CaregiverTwo99!"):
             assert secret_val not in stderr_out
             assert secret_val not in audit_dump
+
+
+def test_account_creation_duplicates_validation_rollback_and_concurrency(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import importlib
+    from concurrent.futures import ThreadPoolExecutor
+
+    sqlcipher_db = importlib.import_module("sqlcipher3.dbapi2")
+
+    app = create_app(_make_dev_settings(tmp_path, caregiver_accounts_enabled=True))
+    with TestClient(app) as client:
+        code, login_data = _login(
+            client, username="parent-admin", password="CorrectHorseBattery99!"
+        )
+        assert code == 200
+        csrf = login_data["csrf_token"]
+        auth_repo: AuthRepository = app.state.auth_repository
+
+        # 1. Invalid inputs rejected with 422 (whitespace-trimmed username & short password)
+        ws_resp = client.post(
+            "/api/v1/auth/accounts",
+            headers={"X-CSRF-Token": csrf},
+            json={"username": "   ", "password": "ValidPassword99!", "role": Role.CAREGIVER.value},
+        )
+        assert ws_resp.status_code == 422
+
+        short_resp = client.post(
+            "/api/v1/auth/accounts",
+            headers={"X-CSRF-Token": csrf},
+            json={"username": " a ", "password": "ValidPassword99!", "role": Role.CAREGIVER.value},
+        )
+        assert short_resp.status_code == 422
+
+        # 2. Successful creation + duplicate active username returns 409 (never 503 DB_WRITE_FAILED)
+        ok_resp = client.post(
+            "/api/v1/auth/accounts",
+            headers={"X-CSRF-Token": csrf},
+            json={
+                "username": "caretaker-dup",
+                "password": "CaregiverPass99!",
+                "role": Role.CAREGIVER.value,
+            },
+        )
+        assert ok_resp.status_code == 201
+        created_id = ok_resp.json()["account_id"]
+
+        dup_active = client.post(
+            "/api/v1/auth/accounts",
+            headers={"X-CSRF-Token": csrf},
+            json={
+                "username": "Caretaker-Dup",
+                "password": "CaregiverPass99!",
+                "role": Role.CAREGIVER.value,
+            },
+        )
+        assert dup_active.status_code == 409
+        assert "DB_WRITE_FAILED" not in dup_active.json()["detail"]
+
+        # 3. Deactivated username collision also returns 409 cleanly & preserves audit trail
+        rm_resp = client.delete(
+            f"/api/v1/auth/accounts/{created_id}",
+            headers={"X-CSRF-Token": csrf},
+        )
+        assert rm_resp.status_code == 200
+
+        dup_retired = client.post(
+            "/api/v1/auth/accounts",
+            headers={"X-CSRF-Token": csrf},
+            json={
+                "username": "caretaker-dup",
+                "password": "CaregiverPass99!",
+                "role": Role.CAREGIVER.value,
+            },
+        )
+        assert dup_retired.status_code == 409
+        assert "removed" in dup_retired.json()["detail"].lower()
+
+        # 4. SQLCipher IntegrityError / OperationalError rollback leaves DB consistent
+        count_before = len(auth_repo.list_accounts(include_inactive=True))
+
+        class _BrokenAuditConn:
+            def __init__(self, inner: Any, mode: str) -> None:
+                self._inner = inner
+                self._mode = mode
+
+            @property
+            def in_transaction(self) -> bool:
+                return bool(self._inner.in_transaction)
+
+            def execute(self, sql: str, params: Any = ()) -> Any:
+                if "INSERT INTO AUDIT_LOGS" in sql:
+                    if self._mode == "integrity":
+                        raise sqlcipher_db.IntegrityError(
+                            "UNIQUE constraint failed: AUDIT_LOGS.event_id"
+                        )
+                    raise sqlcipher_db.OperationalError("database is locked")
+                return self._inner.execute(sql, params)
+
+            def executemany(self, sql: str, seq_of_parameters: Any) -> Any:
+                return self._inner.executemany(sql, seq_of_parameters)
+
+            def commit(self) -> None:
+                self._inner.commit()
+
+            def rollback(self) -> None:
+                self._inner.rollback()
+
+            def close(self) -> None:
+                self._inner.close()
+
+        orig_open = auth_repo._open_conn
+        monkeypatch.setattr(
+            auth_repo,
+            "_open_conn",
+            lambda *, readonly=False: _BrokenAuditConn(orig_open(readonly=readonly), "locked"),
+        )
+        locked_resp = client.post(
+            "/api/v1/auth/accounts",
+            headers={"X-CSRF-Token": csrf},
+            json={
+                "username": "rollback-locked",
+                "password": "CaregiverPass99!",
+                "role": Role.CAREGIVER.value,
+            },
+        )
+        assert locked_resp.status_code == 503
+        assert "DB_LOCKED" in locked_resp.json()["detail"]
+
+        monkeypatch.setattr(
+            auth_repo,
+            "_open_conn",
+            lambda *, readonly=False: _BrokenAuditConn(orig_open(readonly=readonly), "integrity"),
+        )
+        with pytest.raises(PersistenceError) as exc_info:
+            auth_repo.create_account(
+                username="rollback-integrity",
+                argon2_hash=hash_password("CaregiverPass99!"),
+                role=Role.CAREGIVER,
+                actor_id=login_data["account_id"],
+                actor_role=Role.ADMIN_PARENT,
+            )
+        assert exc_info.value.error_code == "DB_CONSTRAINT_VIOLATION"
+        monkeypatch.undo()
+
+        assert len(auth_repo.list_accounts(include_inactive=True)) == count_before
+        assert auth_repo.get_account_by_username("rollback-locked") is None
+        assert auth_repo.get_account_by_username("rollback-integrity") is None
+
+        # 5. Concurrent creates for same username serialize cleanly: 1 succeeds, 1 conflicts
+        def _race_create(_idx: int) -> str:
+            try:
+                auth_repo.create_account(
+                    username="race-caregiver",
+                    argon2_hash=hash_password("RaceStrong99!"),
+                    role=Role.CAREGIVER,
+                    actor_id=login_data["account_id"],
+                    actor_role=Role.ADMIN_PARENT,
+                )
+                return "ok"
+            except PersistenceError as exc:
+                return exc.error_code
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results = sorted(pool.map(_race_create, [0, 1]))
+        assert results == ["ACCOUNT_USERNAME_EXISTS", "ok"]
+
+        # 6. Audit logs include AUTH_ACCOUNT_CREATE denied conflict without leaking password
+        audits = auth_repo.list_audit_logs(limit=100)
+        assert any(a.action == "AUTH_ACCOUNT_CREATE" and a.outcome == "DENIED" for a in audits)
