@@ -155,6 +155,24 @@ A clear distinction between software implementation and physical integration mat
 | Off-site notifications | Outside the v1 scope |
 | Safety certification | Not certified |
 
+## 🎙 Native macOS speech feasibility check
+
+A separate development-only experiment was run on an Apple Silicon MacBook Air to evaluate whether macOS Speech can provide an on-device transcription path before selecting or packaging a production STT engine. This experiment is **not wired into the HOMEGUARD application** and does not change the simulated speech providers used by the app.
+
+| Check | Observed result |
+|:--|:--|
+| macOS environment | macOS 27.2.1 · Apple Silicon (`arm64`) |
+| Swift toolchain | Swift 6.4.2 |
+| Speech permission | Authorized |
+| Microphone capture | Engine started; a separate capture check recorded 44.1 kHz mono input (127,890 samples) |
+| Speech recognizer | `en-US` recognizer available; on-device recognition reported as supported |
+| On-device transcription attempts | Two live attempts timed out without partial or final transcription text |
+| Audio retention | Diagnostic capture was not retained as an audio file |
+
+**Result:** microphone permission, capture startup and advertised on-device recognition support were confirmed, but successful transcription was **not**. The Speech framework callback path remains unresolved, so this is a feasibility investigation—not a working STT integration or evidence of reliable speech recognition.
+
+**Next validation gate:** inspect captured audio levels and buffer delivery, then repeat a controlled transcription test and verify that partial/final callbacks arrive. Keep diagnostic audio and transcripts out of logs and avoid retaining child speech. Do not replace the simulator or claim production voice support until the complete local pipeline is demonstrated and privacy behavior is tested.
+
 ## ⚙ Built with
 
 | Frontend | Backend & persistence | Application foundations |
