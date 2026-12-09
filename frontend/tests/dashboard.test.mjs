@@ -1312,3 +1312,200 @@ test("SettingsView shows Remove only on caregivers, renders removal dialog, and 
     },
   ]);
 });
+
+test("Voice-only task completion API client, diagnostics simulator UI, and parent provenance distinction", async () => {
+  const requests = [];
+  const demoApi = new HomeguardDemoApiClient(async (input, init) => {
+    requests.push({
+      url: input,
+      method: init?.method ?? "GET",
+      body: init?.body ? JSON.parse(String(init.body)) : null,
+    });
+    if (String(input).startsWith("/dev/simulator/voice/prompt")) {
+      return new Response(
+        JSON.stringify({
+          session_id: "sess-voice-1",
+          fsm_state: "ROUTINE_STEP_ACTIVE",
+          step_id: "step-2",
+          step_title: "Wash your hands",
+          question_prompt: "Have you washed your hands?",
+          playback_degraded: false,
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    }
+    return new Response(
+      JSON.stringify({
+        status: "recorded_child_reported",
+        spoken_response: "Okay! Let's move to the next task. Have you washed your lunchbox?",
+        verification_status: "CHILD_REPORTED",
+        step_id: "step-2",
+        next_question_prompt: "Have you washed your lunchbox?",
+      }),
+      { status: 200, headers: { "Content-Type": "application/json" } },
+    );
+  });
+
+  const prompt = await demoApi.getVoicePrompt("sess-voice-1");
+  assert.equal(prompt.question_prompt, "Have you washed your hands?");
+  assert.equal(prompt.step_id, "step-2");
+
+  const turn = await demoApi.simulateVoiceTurn({
+    utterance: "Yes, I have.",
+    session_id: "sess-voice-1",
+  });
+  assert.equal(turn.verification_status, "CHILD_REPORTED");
+  assert.match(turn.next_question_prompt ?? "", /washed your lunchbox/i);
+  assert.equal(requests[0].url, "/dev/simulator/voice/prompt?session_id=sess-voice-1");
+  assert.equal(requests[1].url, "/dev/simulator/voice/turn");
+  assert.equal(requests[1].method, "POST");
+  assert.deepEqual(requests[1].body, {
+    utterance: "Yes, I have.",
+    session_id: "sess-voice-1",
+  });
+
+  const diagHtml = renderToStaticMarkup(
+    createElement(DiagnosticsView, {
+      devSnapshot: makeSnapshot(),
+      parentSnapshot: null,
+      readiness: null,
+      actions: {
+        ...NOOP_ACTIONS,
+        onSimulateVoiceTurn: () => {},
+      },
+      busy: false,
+      connectionStatus: "connected",
+      sseConnected: true,
+      sseLastEvent: null,
+    }),
+  );
+  assert.match(diagHtml, /Voice-Only Child Turn \(RAM Speech Pipeline Simulator\)/);
+  assert.match(diagHtml, /Send Voice Response/);
+  assert.match(diagHtml, /Simulate Silence/);
+
+  const fiveSteps = [
+    {
+      step_id: "step-1",
+      step_order: 1,
+      title: "Put your backpack in its place",
+      verification_mode: "CHILD_REPORTED",
+      verification_status: "CHILD_REPORTED",
+      reason: "child_reported_via_voice",
+      sensor_id: null,
+      expected_sensor_event: null,
+      established_physical_fact: null,
+      completed_at_utc: "2026-12-07T04:01:00Z",
+    },
+    {
+      step_id: "step-2",
+      step_order: 2,
+      title: "Wash your hands",
+      verification_mode: "PARENT_VERIFIED",
+      verification_status: "PARENT_VERIFIED",
+      reason: "parent_verified_override",
+      sensor_id: null,
+      expected_sensor_event: null,
+      established_physical_fact: null,
+      completed_at_utc: "2026-12-07T04:02:00Z",
+    },
+    {
+      step_id: "step-3",
+      step_order: 3,
+      title: "Wash your lunchbox",
+      verification_mode: "CHILD_REPORTED",
+      verification_status: null,
+      reason: null,
+      sensor_id: null,
+      expected_sensor_event: null,
+      established_physical_fact: null,
+      completed_at_utc: null,
+    },
+    {
+      step_id: "step-4",
+      step_order: 4,
+      title: "Take a bath",
+      verification_mode: "CHILD_REPORTED",
+      verification_status: null,
+      reason: null,
+      sensor_id: null,
+      expected_sensor_event: null,
+      established_physical_fact: null,
+      completed_at_utc: null,
+    },
+    {
+      step_id: "step-5",
+      step_order: 5,
+      title: "Drink some water",
+      verification_mode: "CHILD_REPORTED",
+      verification_status: null,
+      reason: null,
+      sensor_id: null,
+      expected_sensor_event: null,
+      established_physical_fact: null,
+      completed_at_utc: null,
+    },
+  ];
+  const fiveStepParentSnapshot = {
+    session_id: "sess-voice-5",
+    fsm_state: "SESSION_ACTIVE",
+    arrival_status: "CHILD_SELF_CONFIRMED",
+    identity_verified: false,
+    door_state: "CLOSED",
+    door_health_state: "HEALTHY",
+    degraded_mode: false,
+    degraded_error_code: null,
+    storage_unavailable: false,
+    emergency_active: false,
+    alarm_silenced: false,
+    alert_id: null,
+    recovery_gate_state: "CLEAR",
+    mic_state: "STANDBY_WAKEWORD",
+    current_step_id: "step-3",
+    current_step_title: "Wash your lunchbox",
+    current_prompt: "Have you washed your lunchbox?",
+    steps: fiveSteps,
+  };
+  const fiveStepRoutines = [
+    {
+      id: "routine-demo-arrival",
+      child_id: "child-demo-1",
+      name: "After-School Routine",
+      window_start_local: "14:00",
+      window_end_local: "19:00",
+      cutoff_local: "20:30",
+      active: true,
+      steps: fiveSteps.map((s) => ({
+        id: s.step_id,
+        step_order: s.step_order,
+        title: s.title,
+        prompt_template: `Please ${s.title.toLowerCase()}.`,
+        verification_mode: s.verification_mode,
+        is_blocking: false,
+        reminder_interval_sec: 180,
+        max_reminders: 3,
+        sensor_id: s.sensor_id,
+        expected_sensor_event: s.expected_sensor_event,
+        established_physical_fact: s.established_physical_fact,
+      })),
+    },
+  ];
+
+  const homeHtml = renderToStaticMarkup(
+    createElement(HomeView, {
+      snapshot: fiveStepParentSnapshot,
+      routines: fiveStepRoutines,
+      door: makeSnapshot().door,
+      readiness: null,
+      busy: false,
+      onConfirmArrival: () => {},
+      onAckEmergency: () => {},
+      onNavigate: () => {},
+    }),
+  );
+  assert.match(homeHtml, /2 of 5 steps completed/);
+  assert.match(homeHtml, /Wash your lunchbox/);
+  assert.match(homeHtml, /Take a bath/);
+  assert.match(homeHtml, /Child reported/);
+  assert.match(homeHtml, /Parent verified/);
+  assert.doesNotMatch(homeHtml, /Voice-Only Child Turn/);
+});

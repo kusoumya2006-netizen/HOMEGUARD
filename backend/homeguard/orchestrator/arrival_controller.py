@@ -605,6 +605,7 @@ class ArrivalController:
         mark_unverified: bool = False,
         reason: str | None = None,
         origin_key: str | None = None,
+        emit_next_prompt: bool = True,
     ) -> StepOutcomePersistResult:
         """Record child-reported (CHILD_REPORTED) or UNVERIFIED outcome for the current task."""
         async with self._lock:
@@ -627,14 +628,15 @@ class ArrivalController:
             if result.session_completed:
                 self._ram_session_id = None
                 self._ram_fsm_state = FsmState.IDLE
-                self._emit_static_prompt(
-                    "routine_complete_v1",
-                    "All routine tasks completed! Great job!",
-                )
+                if emit_next_prompt:
+                    self._emit_static_prompt(
+                        "routine_complete_v1",
+                        "All routine tasks completed! Great job!",
+                    )
             else:
                 self._ram_session_id = result.session.id
                 self._ram_fsm_state = result.session.fsm_state
-                if result.next_step is not None:
+                if emit_next_prompt and result.next_step is not None:
                     self._emit_static_prompt(
                         result.next_step.id,
                         result.next_step.prompt_template,

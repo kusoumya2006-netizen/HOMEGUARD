@@ -15,6 +15,11 @@ from homeguard.tasks.verification import (
     evaluate_step_completion,
     validate_sensor_mapping,
 )
+from homeguard.tasks.voice import (
+    VoiceTaskCoordinator,
+    VoiceTurnOutcome,
+    build_task_question_prompt,
+)
 
 __all__ = [
     "DEFAULT_DEMO_TASK_TITLES",
@@ -26,7 +31,10 @@ __all__ = [
     "SensorMapping",
     "SensorMappingValidationError",
     "StepEvaluationResult",
+    "VoiceTaskCoordinator",
+    "VoiceTurnOutcome",
     "build_demo_task_specs",
+    "build_task_question_prompt",
     "evaluate_step_completion",
     "validate_sensor_mapping",
 ]

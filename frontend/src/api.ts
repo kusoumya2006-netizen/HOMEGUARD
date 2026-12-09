@@ -179,6 +179,37 @@ export class HomeguardDemoApiClient {
       }),
     });
   }
+
+  async getVoicePrompt(sessionId?: string): Promise<{
+    session_id: string | null;
+    fsm_state: string;
+    step_id: string | null;
+    step_title: string | null;
+    question_prompt: string;
+    playback_degraded: boolean;
+  }> {
+    const query = sessionId ? `?session_id=${encodeURIComponent(sessionId)}` : "";
+    return this.requestJson(`/dev/simulator/voice/prompt${query}`);
+  }
+
+  async simulateVoiceTurn(options: {
+    utterance?: string;
+    simulate_silence?: boolean;
+    simulate_stt_failure?: boolean;
+    simulate_mic_muted?: boolean;
+    session_id?: string;
+  }): Promise<{
+    status: string;
+    spoken_response: string;
+    verification_status: VerificationStatus | null;
+    step_id: string | null;
+    next_question_prompt: string | null;
+  }> {
+    return this.requestJson("/dev/simulator/voice/turn", {
+      method: "POST",
+      body: JSON.stringify(options),
+    });
+  }
 }
 
 export interface UpsertStepPayload {

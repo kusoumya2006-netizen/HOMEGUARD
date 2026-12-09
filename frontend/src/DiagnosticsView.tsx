@@ -1,3 +1,4 @@
+import { useState } from "react";
 import type {
   ActiveParentSnapshot,
   ConnectionStatus,
@@ -11,6 +12,7 @@ export interface DiagnosticsCallbacks {
   onConfirmChild: () => void;
   onDismissArrival: () => void;
   onCompleteTask: () => void;
+  onSimulateVoiceTurn?: (utterance: string, options?: { simulate_silence?: boolean }) => void;
   onRequestHelp: () => void;
   onResolveHelp: () => void;
   onEscalateHelp: () => void;
@@ -40,6 +42,7 @@ export function DiagnosticsView({
   busy,
   actions,
 }: DiagnosticsViewProps) {
+  const [voiceInput, setVoiceInput] = useState("Yes, I have.");
   const session = devSnapshot?.session ?? null;
   const safety = devSnapshot?.safety ?? null;
   const door = devSnapshot?.door ?? null;
@@ -111,6 +114,38 @@ export function DiagnosticsView({
             </button>
           </div>
         </div>
+
+        {actions.onSimulateVoiceTurn ? (
+          <form
+            style={{ marginTop: "1rem", borderTop: "1px solid var(--hg-border)", paddingTop: "0.9rem" }}
+            onSubmit={(e) => {
+              e.preventDefault();
+              actions.onSimulateVoiceTurn?.(voiceInput);
+            }}
+          >
+            <strong className="hg-small">Voice-Only Child Turn (RAM Speech Pipeline Simulator)</strong>
+            <div className="hg-actions" style={{ marginTop: "0.55rem", alignItems: "center" }}>
+              <input
+                className="hg-input"
+                style={{ maxWidth: "300px" }}
+                placeholder='e.g. "Yes, I have." or "No, not yet"'
+                value={voiceInput}
+                onChange={(e) => setVoiceInput(e.target.value)}
+              />
+              <button type="submit" className="hg-btn hg-btn-primary" disabled={busy}>
+                Send Voice Response
+              </button>
+              <button
+                type="button"
+                className="hg-btn"
+                disabled={busy}
+                onClick={() => actions.onSimulateVoiceTurn?.("", { simulate_silence: true })}
+              >
+                Simulate Silence
+              </button>
+            </div>
+          </form>
+        ) : null}
       </section>
 
       <div className="hg-grid-2">

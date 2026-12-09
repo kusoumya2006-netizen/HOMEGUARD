@@ -64,6 +64,7 @@ from homeguard.security import AuthSessionStore, LoginRateLimiter, hash_password
 from homeguard.tasks import (
     DeterministicRoutineRunner,
     ReminderScheduler,
+    VoiceTaskCoordinator,
     build_demo_task_specs,
 )
 
@@ -314,13 +315,14 @@ def create_app(
                 fixture_audio_dir if fixture_audio_dir.is_dir() else None
             )
             audio_device = SimulatedAudioDeviceDriver()
+            stt_provider = SimulatedSTTProvider()
             shared_prompt_player = LocalAudioPlaybackAdapter(
                 wav_bank=audio_bank,
                 tts_provider=SimulatedTTSProvider(),
                 audio_device=audio_device,
             )
             resolved_speech_worker = SpeechWorkerService(
-                stt_provider=SimulatedSTTProvider(),
+                stt_provider=stt_provider,
                 playback_port=shared_prompt_player,
                 intent_provider=DeterministicIntentClassifier(),
                 device_port=audio_device,
@@ -378,6 +380,11 @@ def create_app(
             resolved_arrival_controller.attach_safety_coordinator(resolved_safety_coordinator)
             resolved_arrival_controller.initialize()
             resolved_scheduler.reconcile_startup()
+            resolved_voice_coordinator = VoiceTaskCoordinator(
+                arrival_controller=resolved_arrival_controller,
+                speech_worker=resolved_speech_worker,
+                safety_coordinator=resolved_safety_coordinator,
+            )
             application.state.auth_repository = resolved_auth_repo
             application.state.session_repository = resolved_session_repo
             application.state.safety_repository = resolved_safety_repo
@@ -385,10 +392,13 @@ def create_app(
             application.state.reminder_scheduler = resolved_scheduler
             application.state.recovery_coordinator = resolved_recovery_coord
             application.state.speech_worker = resolved_speech_worker
+            application.state.audio_device = audio_device
+            application.state.stt_provider = stt_provider
             application.state.playback_adapter = shared_prompt_player
             application.state.routine_runner = routine_runner
             application.state.arrival_controller = resolved_arrival_controller
             application.state.safety_coordinator = resolved_safety_coordinator
+            application.state.voice_coordinator = resolved_voice_coordinator
 
             if resolved_settings.is_dev_simulator_enabled:
                 door_repository = DoorEventRepository(
@@ -502,12 +512,15 @@ def create_app(
     app.state.reminder_scheduler = None
     app.state.recovery_coordinator = None
     app.state.speech_worker = None
+    app.state.audio_device = None
+    app.state.stt_provider = None
     app.state.playback_adapter = None
     app.state.session_repository = None
     app.state.safety_repository = None
     app.state.routine_runner = None
     app.state.arrival_controller = None
     app.state.safety_coordinator = None
+    app.state.voice_coordinator = None
     app.state.door_repository = None
     app.state.door_adapter = None
     app.state.button_adapter = None

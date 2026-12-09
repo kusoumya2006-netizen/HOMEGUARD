@@ -102,6 +102,14 @@ class DeterministicRoutineRunner:
                 raise InvalidSessionTransitionError(
                     "No active pending task step available for session"
                 )
+            if (
+                not mark_unverified
+                and resolved_reason == "child_reported_via_voice"
+                and pending_step.verification_mode != VerificationStatus.CHILD_REPORTED
+            ):
+                raise InvalidSessionTransitionError(
+                    f"Voice report cannot complete a {pending_step.verification_mode.value} step"
+                )
             step_id = session.current_step_id
             result = self._repository.record_step_outcome(
                 session_id=session_id,

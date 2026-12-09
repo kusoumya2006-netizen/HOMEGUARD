@@ -7,6 +7,7 @@ from typing import Any
 
 from fastapi import APIRouter, HTTPException, Request, status
 from pydantic import BaseModel, ConfigDict, Field
+from speech_worker import SpeechWorkerService
 
 from homeguard.adapters.button import ButtonAction, ButtonSimulator, ButtonTapIntent
 from homeguard.adapters.door import (
@@ -18,11 +19,17 @@ from homeguard.adapters.door import (
     DoorPhysicalState,
     SimulatorAdapter,
 )
-from homeguard.adapters.speech import LocalAudioPlaybackAdapter
+from homeguard.adapters.speech import (
+    LocalAudioPlaybackAdapter,
+    SimulatedAudioDeviceDriver,
+    SimulatedSTTProvider,
+)
+from homeguard.api.events import get_event_bus
 from homeguard.domain.enums import (
     ArrivalStatus,
     EnvironmentMode,
     FsmState,
+    MicState,
     Role,
     VerificationStatus,
 )
@@ -43,6 +50,7 @@ from homeguard.safety import (
     SafetyCoordinator,
     SafetyTransitionError,
 )
+from homeguard.tasks import VoiceTaskCoordinator
 
 router = APIRouter(prefix="/dev/simulator", tags=["dev-simulator"])
 
@@ -831,6 +839,195 @@ async def simulate_emergency_acknowledge(
     except SafetyTransitionError as exc:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
     return _serialize_emergency(snap)
+
+
+def _get_dev_voice_coordinator(request: Request) -> VoiceTaskCoordinator:
+    settings = getattr(request.app.state, "settings", None)
+    if settings is None or settings.app.environment not in (
+        EnvironmentMode.DEVELOPMENT,
+        EnvironmentMode.TEST,
+    ):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not found")
+    voice = getattr(request.app.state, "voice_coordinator", None)
+    if not isinstance(voice, VoiceTaskCoordinator):
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Voice task coordinator is not initialized.",
+        )
+    return voice
+
+
+class VoiceTurnSimRequest(BaseModel):
+    """Simulator payload injecting a child speech turn into the RAM-only voice pipeline."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    session_id: str | None = None
+    utterance: str | None = Field(default=None, max_length=256)
+    simulate_silence: bool = False
+    simulate_stt_failure: bool = False
+    simulate_mic_muted: bool = False
+    simulate_mic_disconnected: bool = False
+
+
+class VoicePromptSimResponse(BaseModel):
+    """Spoken question prompt for the current active routine task."""
+
+    session_id: str | None
+    fsm_state: FsmState
+    step_id: str | None
+    step_title: str | None
+    question_prompt: str
+    playback_degraded: bool
+
+
+class VoiceTurnSimResponse(BaseModel):
+    """Deterministic outcome of a simulated child voice turn."""
+
+    status: str
+    session_id: str | None
+    fsm_state: FsmState
+    step_id: str | None
+    step_title: str | None
+    verification_status: VerificationStatus | None
+    spoken_response: str
+    playback_degraded: bool
+    mic_state: MicState
+    buffer_zeroized: bool
+    intent: str | None
+    retry_count: int = 0
+    next_step_id: str | None = None
+    next_step_title: str | None = None
+    next_question_prompt: str | None = None
+    session_completed: bool = False
+
+
+@router.get("/voice/prompt", response_model=VoicePromptSimResponse)
+async def get_dev_voice_prompt(
+    request: Request,
+    session_id: str | None = None,
+) -> VoicePromptSimResponse:
+    """Ask the child verbally about the current authoritative routine task step."""
+    voice = _get_dev_voice_coordinator(request)
+    controller = _get_dev_arrival_controller(request)
+    step, question, playback, fsm_state = await voice.prompt_current_task(session_id=session_id)
+    view = await controller.get_status(session_id=session_id)
+    return VoicePromptSimResponse(
+        session_id=view.session.id if view.session is not None else None,
+        fsm_state=fsm_state,
+        step_id=step.id if step is not None else None,
+        step_title=step.title if step is not None else None,
+        question_prompt=question,
+        playback_degraded=playback.degraded,
+    )
+
+
+@router.post("/voice/turn", response_model=VoiceTurnSimResponse)
+async def simulate_dev_voice_turn(
+    request: Request,
+    payload: VoiceTurnSimRequest,
+) -> VoiceTurnSimResponse:
+    """Process a simulated voice turn through RAM-only capture, STT, and deterministic FSM."""
+    voice = _get_dev_voice_coordinator(request)
+    audio_device = getattr(request.app.state, "audio_device", None)
+    stt_provider = getattr(request.app.state, "stt_provider", None)
+    speech_worker = getattr(request.app.state, "speech_worker", None)
+    bus = get_event_bus(request)
+
+    prev_connected = True
+    prev_muted = False
+    prev_mic_state: MicState | None = (
+        speech_worker.mic_snapshot().mic_state
+        if isinstance(speech_worker, SpeechWorkerService)
+        else None
+    )
+    if isinstance(audio_device, SimulatedAudioDeviceDriver):
+        prev_connected = audio_device.is_connected()
+        prev_muted = audio_device.is_hardware_muted()
+        audio_device.set_connected(not payload.simulate_mic_disconnected)
+        audio_device.set_hardware_muted(payload.simulate_mic_muted)
+
+    queued_before: int | None = None
+    if isinstance(stt_provider, SimulatedSTTProvider):
+        stt_provider.set_fail(payload.simulate_stt_failure)
+        if not payload.simulate_stt_failure and not payload.simulate_mic_muted:
+            queued_before = stt_provider.pending_transcript_count
+            text_to_queue = "" if payload.simulate_silence else (payload.utterance or "")
+            stt_provider.queue_transcript(text_to_queue, confidence=0.92 if text_to_queue else 0.0)
+
+    try:
+        frame_bytes = b"\x00" * 640 if payload.simulate_silence else (b"\x11\x22" * 320)
+        outcome = await voice.process_voice_turn(frame_bytes, session_id=payload.session_id)
+    finally:
+        if isinstance(stt_provider, SimulatedSTTProvider):
+            if queued_before is not None and stt_provider.pending_transcript_count > queued_before:
+                stt_provider.discard_last_queued_transcript()
+            stt_provider.set_fail(False)
+        if isinstance(audio_device, SimulatedAudioDeviceDriver):
+            audio_device.set_connected(prev_connected)
+            audio_device.set_hardware_muted(prev_muted)
+        if isinstance(speech_worker, SpeechWorkerService):
+            window_open = prev_mic_state in (
+                MicState.STANDBY_WAKEWORD,
+                MicState.ACTIVE_LISTENING,
+                MicState.PROCESSING_LOCAL,
+            )
+            if (
+                payload.simulate_mic_muted
+                and not prev_muted
+                and prev_mic_state != MicState.HARDWARE_MUTED
+            ):
+                speech_worker.mic_controller.release_hardware_mute(window_open=window_open)
+            if (
+                (payload.simulate_stt_failure or payload.simulate_mic_disconnected)
+                and prev_connected
+                and prev_mic_state != MicState.AUDIO_FAULT
+            ):
+                speech_worker.mic_controller.clear_audio_fault(window_open=window_open)
+
+    if outcome.status == "child_reported_completed" and outcome.step_id is not None:
+        bus.publish(
+            "StepStatusChanged",
+            {
+                "session_id": outcome.session_id,
+                "step_id": outcome.step_id,
+                "verification_status": (
+                    outcome.verification_status.value
+                    if outcome.verification_status is not None
+                    else None
+                ),
+                "session_completed": outcome.session_completed,
+            },
+        )
+    elif outcome.status == "help_requested":
+        bus.publish(
+            "HelpRequested",
+            {
+                "session_id": outcome.session_id,
+                "fsm_state": outcome.fsm_state.value,
+            },
+        )
+    elif outcome.status in ("mic_unavailable", "asr_failed"):
+        bus.publish("MicStateChanged", {"mic_state": outcome.mic_state.value})
+
+    return VoiceTurnSimResponse(
+        status=outcome.status,
+        session_id=outcome.session_id,
+        fsm_state=outcome.fsm_state,
+        step_id=outcome.step_id,
+        step_title=outcome.step_title,
+        verification_status=outcome.verification_status,
+        spoken_response=outcome.spoken_response,
+        playback_degraded=outcome.playback_degraded,
+        mic_state=outcome.mic_state,
+        buffer_zeroized=outcome.buffer_zeroized,
+        intent=outcome.intent.value if outcome.intent is not None else None,
+        retry_count=outcome.retry_count,
+        next_step_id=outcome.next_step_id,
+        next_step_title=outcome.next_step_title,
+        next_question_prompt=outcome.next_question_prompt,
+        session_completed=outcome.session_completed,
+    )
 
 
 @router.get("/safety/state", response_model=SafetyStateResponse)

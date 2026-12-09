@@ -87,6 +87,14 @@ class SimulatedSTTProvider:
             )
         )
 
+    @property
+    def pending_transcript_count(self) -> int:
+        return len(self._scripted)
+
+    def discard_last_queued_transcript(self) -> None:
+        if self._scripted:
+            self._scripted.pop()
+
     def transcribe(
         self,
         buffer_bytes: bytes | bytearray,

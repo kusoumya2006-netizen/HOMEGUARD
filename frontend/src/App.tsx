@@ -332,6 +332,13 @@ export function App() {
                 onConfirmChild: () => void runAction("Child confirmation", () => devClient.confirmArrivalChild()),
                 onDismissArrival: () => void runAction("Adult dismissal", () => devClient.dismissArrival()),
                 onCompleteTask: () => void runAction("Complete current task", () => devClient.completeCurrentTask()),
+                onSimulateVoiceTurn: (utterance, opts) =>
+                  void runAction("Voice task turn", () =>
+                    devClient.simulateVoiceTurn({
+                      utterance,
+                      simulate_silence: opts?.simulate_silence,
+                    }),
+                  ),
                 onRequestHelp: () => void runAction("Help request", () => devClient.requestHelp()),
                 onResolveHelp: () => void runAction("Resolve Help", () => devClient.resolveHelp()),
                 onEscalateHelp: () => void runAction("Help escalation", () => devClient.escalateHelp()),
@@ -677,6 +684,13 @@ export function App() {
               onConfirmChild: () => void runAction("Child confirmation", () => devClient.confirmArrivalChild()),
               onDismissArrival: () => void runAction("Adult dismissal", () => devClient.dismissArrival()),
               onCompleteTask: () => void runAction("Complete current task", () => devClient.completeCurrentTask()),
+              onSimulateVoiceTurn: (utterance, opts) =>
+                void runAction("Voice task turn", () =>
+                  devClient.simulateVoiceTurn({
+                    utterance,
+                    simulate_silence: opts?.simulate_silence,
+                  }),
+                ),
               onRequestHelp: () => void runAction("Help request", () => devClient.requestHelp()),
               onResolveHelp: () => void runAction("Resolve Help", () => devClient.resolveHelp()),
               onEscalateHelp: () => void runAction("Help escalation", () => devClient.escalateHelp()),

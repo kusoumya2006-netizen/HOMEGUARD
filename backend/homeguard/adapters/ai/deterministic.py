@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Sequence
 
 from homeguard.adapters.ai.models import (
@@ -10,7 +11,27 @@ from homeguard.adapters.ai.models import (
     LLMHealthReport,
 )
 
-_AMBIGUOUS_TOKENS: tuple[str, ...] = ("maybe", "later", "in a minute", "almost", "not sure")
+_AMBIGUOUS_TOKENS: tuple[str, ...] = (
+    "maybe",
+    "later",
+    "in a minute",
+    "almost",
+    "not sure",
+    "hmm",
+    "um",
+    "uh",
+    "kind of",
+    "sort of",
+)
+_EMERGENCY_TOKENS: tuple[str, ...] = (
+    "emergency",
+    "there is a fire",
+    "i'm hurt",
+    "im hurt",
+    "bleeding",
+    "call 911",
+    "danger",
+)
 _HELP_TOKENS: tuple[str, ...] = ("help", "stuck", "where is", "how do i", "question")
 _CANNOT_TOKENS: tuple[str, ...] = (
     "cannot",
@@ -21,6 +42,19 @@ _CANNOT_TOKENS: tuple[str, ...] = (
     "missing",
     "broken",
 )
+_NEGATIVE_TASK_TOKENS: tuple[str, ...] = (
+    "not yet",
+    "not done",
+    "not finished",
+    "haven't",
+    "havent",
+    "have not",
+    "didn't",
+    "didnt",
+    "did not",
+    "nope",
+    "nah",
+)
 _COMPLETE_TOKENS: tuple[str, ...] = (
     "all done",
     "i'm done",
@@ -29,6 +63,21 @@ _COMPLETE_TOKENS: tuple[str, ...] = (
     "did it",
     "completed",
     "done",
+)
+_TASK_AFFIRM_TOKENS: tuple[str, ...] = (
+    "yes, i have",
+    "yes i have",
+    "yes, i did",
+    "yes i did",
+    "i have",
+    "i did",
+    "yes",
+    "yeah",
+    "yep",
+    "yup",
+    "sure",
+    "uh huh",
+    "already did",
 )
 _AFFIRM_TOKENS: tuple[str, ...] = ("yes", "yeah", "it's me", "its me", "i'm home", "im home")
 _DENY_TOKENS: tuple[str, ...] = (
@@ -42,6 +91,10 @@ _DENY_TOKENS: tuple[str, ...] = (
 )
 
 
+def _contains_phrase(normalized: str, phrase: str) -> bool:
+    return re.search(rf"(?<!\w){re.escape(phrase)}(?!\w)", normalized) is not None
+
+
 class DeterministicIntentClassifier:
     """Offline, zero-LLM classifier producing bounded intents without physical proof."""
 
@@ -50,7 +103,6 @@ class DeterministicIntentClassifier:
         step_title: str | None,
         text: str,
     ) -> IntentClassification:
-        _ = step_title
         normalized = " ".join(text.lower().strip().split())
         if not normalized:
             return IntentClassification(
@@ -62,7 +114,17 @@ class DeterministicIntentClassifier:
                 source="deterministic",
             )
 
-        if any(tok in normalized for tok in _AMBIGUOUS_TOKENS):
+        if any(_contains_phrase(normalized, tok) for tok in _EMERGENCY_TOKENS):
+            return IntentClassification(
+                intent=IntentType.EMERGENCY_PHRASE,
+                confidence=0.95,
+                claimed_step_completed=False,
+                safety_flag=True,
+                reason="emergency_phrase",
+                source="deterministic",
+            )
+
+        if any(_contains_phrase(normalized, tok) for tok in _AMBIGUOUS_TOKENS):
             return IntentClassification(
                 intent=IntentType.AMBIGUOUS,
                 confidence=0.45,
@@ -82,7 +144,7 @@ class DeterministicIntentClassifier:
                 source="deterministic",
             )
 
-        if any(tok in normalized for tok in _HELP_TOKENS):
+        if any(_contains_phrase(normalized, tok) for tok in _HELP_TOKENS):
             return IntentClassification(
                 intent=IntentType.HELP_REQUEST,
                 confidence=0.88,
@@ -92,7 +154,7 @@ class DeterministicIntentClassifier:
                 source="deterministic",
             )
 
-        if any(tok in normalized for tok in _CANNOT_TOKENS):
+        if any(_contains_phrase(normalized, tok) for tok in _CANNOT_TOKENS):
             return IntentClassification(
                 intent=IntentType.CANNOT_COMPLETE,
                 confidence=0.85,
@@ -102,7 +164,23 @@ class DeterministicIntentClassifier:
                 source="deterministic",
             )
 
-        if any(tok in normalized for tok in _COMPLETE_TOKENS):
+        if step_title is not None and (
+            _contains_phrase(normalized, "no")
+            or any(_contains_phrase(normalized, tok) for tok in _NEGATIVE_TASK_TOKENS)
+        ):
+            return IntentClassification(
+                intent=IntentType.TASK_NOT_DONE,
+                confidence=0.88,
+                claimed_step_completed=False,
+                safety_flag=False,
+                reason="child_reported_not_done",
+                source="deterministic",
+            )
+
+        if any(_contains_phrase(normalized, tok) for tok in _COMPLETE_TOKENS) or (
+            step_title is not None
+            and any(_contains_phrase(normalized, tok) for tok in _TASK_AFFIRM_TOKENS)
+        ):
             return IntentClassification(
                 intent=IntentType.COMPLETE_STEP,
                 confidence=0.85,
