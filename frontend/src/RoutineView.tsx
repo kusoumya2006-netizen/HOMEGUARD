@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
   describeVerificationMode,
   describeVerificationProvenance,
@@ -36,6 +36,21 @@ export interface RoutineViewProps {
     expected_sensor_event: string;
     established_physical_fact: string;
   }) => void;
+  onDeleteStep?: (routineId: string, stepId: string) => void;
+  onReorderSteps?: (routineId: string, stepIds: string[]) => void;
+}
+
+function nextDefaultStepMeta(steps: RoutineStepSpec[]): { id: string; order: string } {
+  const existingIds = new Set(steps.map((s) => s.id));
+  const maxOrder = steps.reduce((acc, s) => Math.max(acc, s.step_order), 0);
+  let idx = maxOrder + 1;
+  while (existingIds.has(`step-custom-${idx}`)) {
+    idx += 1;
+  }
+  return {
+    id: `step-custom-${idx}`,
+    order: String(maxOrder + 1),
+  };
 }
 
 export function RoutineView({
@@ -48,14 +63,21 @@ export function RoutineView({
   onResumeSession,
   onOverrideStep,
   onSaveStep,
+  onDeleteStep,
+  onReorderSteps,
 }: RoutineViewProps) {
   const routine = routines[0] ?? null;
+  const stepsList = routine?.steps ?? [];
+  const defaultMeta = nextDefaultStepMeta(stepsList);
   const isAdmin = role === "ADMIN_PARENT";
   const sessionId = snapshot?.session_id ?? null;
+  const sessionActive = Boolean(sessionId && !snapshot?.ended_at_utc);
   const isPaused = snapshot?.fsm_state === "PARENT_PAUSED";
 
-  const [stepId, setStepId] = useState("step-custom-1");
-  const [stepOrder, setStepOrder] = useState("4");
+  const [editingStepId, setEditingStepId] = useState<string | null>(null);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [stepId, setStepId] = useState(defaultMeta.id);
+  const [stepOrder, setStepOrder] = useState(defaultMeta.order);
   const [title, setTitle] = useState("");
   const [promptTemplate, setPromptTemplate] = useState("");
   const [verificationMode, setVerificationMode] = useState<VerificationStatus>("CHILD_REPORTED");
@@ -64,12 +86,24 @@ export function RoutineView({
   const [establishedFact, setEstablishedFact] = useState("");
   const [validationError, setValidationError] = useState<string | null>(null);
 
+  const stepsKey = stepsList.map((s) => `${s.id}:${s.step_order}`).join(",");
+  useEffect(() => {
+    if (editingStepId === null && !title && !promptTemplate) {
+      const next = nextDefaultStepMeta(stepsList);
+      setStepId(next.id);
+      setStepOrder(next.order);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [stepsKey, editingStepId]);
+
   const liveStepMap = new Map(
     (snapshot?.steps ?? []).map((st) => [st.step_id, st]),
   );
 
   const loadForEdit = (step: RoutineStepSpec) => {
     setValidationError(null);
+    setConfirmDeleteId(null);
+    setEditingStepId(step.id);
     setStepId(step.id);
     setStepOrder(String(step.step_order));
     setTitle(step.title);
@@ -81,15 +115,32 @@ export function RoutineView({
   };
 
   const resetForm = () => {
+    const fresh = nextDefaultStepMeta(stepsList);
     setValidationError(null);
-    setStepId(`step-custom-${(routine?.steps.length ?? 3) + 1}`);
-    setStepOrder(String((routine?.steps.length ?? 3) + 1));
+    setConfirmDeleteId(null);
+    setEditingStepId(null);
+    setStepId(fresh.id);
+    setStepOrder(fresh.order);
     setTitle("");
     setPromptTemplate("");
     setVerificationMode("CHILD_REPORTED");
     setSensorId("");
     setExpectedSensorEvent("");
     setEstablishedFact("");
+  };
+
+  const moveStep = (index: number, direction: -1 | 1) => {
+    if (!routine || !onReorderSteps) {
+      return;
+    }
+    const targetIndex = index + direction;
+    if (targetIndex < 0 || targetIndex >= stepsList.length) {
+      return;
+    }
+    const nextIds = stepsList.map((s) => s.id);
+    const [moved] = nextIds.splice(index, 1);
+    nextIds.splice(targetIndex, 0, moved);
+    onReorderSteps(routine.id, nextIds);
   };
 
   return (
@@ -107,7 +158,7 @@ export function RoutineView({
                   : "Guide your child step by step after school arrival."}
             </p>
           </div>
-          {sessionId ? (
+          {sessionActive && sessionId ? (
             <div style={{ display: "flex", gap: "0.5rem", flexWrap: "wrap" }}>
               {isPaused ? (
                 <button
@@ -130,7 +181,9 @@ export function RoutineView({
               )}
             </div>
           ) : (
-            <span className="hg-badge">No active session</span>
+            <span className="hg-badge">
+              {sessionId && snapshot?.ended_at_utc ? "Last session completed" : "No active session"}
+            </span>
           )}
         </div>
 
@@ -140,10 +193,10 @@ export function RoutineView({
         </p>
 
         <div className="hg-task-stack" style={{ marginTop: "1rem" }}>
-          {(routine?.steps ?? []).length === 0 ? (
+          {stepsList.length === 0 ? (
             <p className="hg-muted">No routine steps configured yet.</p>
           ) : (
-            (routine?.steps ?? []).map((step) => {
+            stepsList.map((step, index) => {
               const live = liveStepMap.get(step.id);
               const provenance = describeVerificationProvenance({
                 verification_mode: step.verification_mode,
@@ -204,16 +257,79 @@ export function RoutineView({
                       </>
                     ) : null}
                     {isAdmin ? (
-                      <button
-                        type="button"
-                        className="hg-btn hg-btn-ghost"
-                        disabled={busy}
-                        onClick={() => loadForEdit(step)}
-                      >
-                        Edit step
-                      </button>
+                      <>
+                        <button
+                          type="button"
+                          className="hg-btn hg-btn-ghost"
+                          disabled={busy}
+                          onClick={() => loadForEdit(step)}
+                        >
+                          Edit step
+                        </button>
+                        {onReorderSteps && stepsList.length > 1 ? (
+                          <>
+                            <button
+                              type="button"
+                              className="hg-btn hg-btn-ghost"
+                              disabled={busy || index === 0}
+                              onClick={() => moveStep(index, -1)}
+                            >
+                              Move up
+                            </button>
+                            <button
+                              type="button"
+                              className="hg-btn hg-btn-ghost"
+                              disabled={busy || index === stepsList.length - 1}
+                              onClick={() => moveStep(index, 1)}
+                            >
+                              Move down
+                            </button>
+                          </>
+                        ) : null}
+                        {onDeleteStep && stepsList.length > 1 ? (
+                          <button
+                            type="button"
+                            className="hg-btn hg-btn-ghost"
+                            disabled={busy}
+                            onClick={() => setConfirmDeleteId(step.id)}
+                          >
+                            Delete step
+                          </button>
+                        ) : null}
+                      </>
                     ) : null}
                   </div>
+                  {isAdmin && onDeleteStep && confirmDeleteId === step.id && routine ? (
+                    <div className="hg-confirm-box" role="region" aria-label={`Confirm deleting ${step.title}`}>
+                      <strong>Remove &ldquo;{step.title}&rdquo;?</strong>
+                      <p className="hg-muted" style={{ marginTop: "0.25rem" }}>
+                        Only steps without historical verification or session evidence can be deleted.
+                      </p>
+                      <div className="hg-actions">
+                        <button
+                          type="button"
+                          className="hg-btn hg-btn-danger"
+                          disabled={busy}
+                          onClick={() => {
+                            setConfirmDeleteId(null);
+                            if (editingStepId === step.id) {
+                              resetForm();
+                            }
+                            onDeleteStep(routine.id, step.id);
+                          }}
+                        >
+                          Yes, remove step
+                        </button>
+                        <button
+                          type="button"
+                          className="hg-btn"
+                          onClick={() => setConfirmDeleteId(null)}
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                    </div>
+                  ) : null}
                 </article>
               );
             })
@@ -226,10 +342,12 @@ export function RoutineView({
           <div className="hg-card-header">
             <div>
               <p className="hg-eyebrow">Customize Routine</p>
-              <h2 className="hg-card-title">Add or update a step</h2>
+              <h2 className="hg-card-title">
+                {editingStepId ? `Edit routine step (${editingStepId})` : "Add a new routine step"}
+              </h2>
             </div>
             <button type="button" className="hg-btn hg-btn-ghost" onClick={resetForm}>
-              New step
+              {editingStepId ? "Cancel edit" : "New step"}
             </button>
           </div>
 
@@ -276,6 +394,7 @@ export function RoutineView({
                   className="hg-input"
                   value={stepId}
                   onChange={(e) => setStepId(e.target.value)}
+                  readOnly={editingStepId !== null}
                   required
                 />
               </label>

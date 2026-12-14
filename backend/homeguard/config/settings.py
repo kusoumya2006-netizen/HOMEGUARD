@@ -395,6 +395,40 @@ class AdaptersSettings(BaseModel):
             "DEVELOPMENT/TEST and disabled/forbidden in LOCAL_APPLIANCE."
         ),
     )
+    door_provider: Literal["simulator", "deferred_client"] = Field(
+        default="simulator",
+        description=(
+            "Door adapter provider selection. Defaults to simulator; deferred_client fails closed "
+            "as OFFLINE until client API specification and credentials are provided."
+        ),
+    )
+    speech_provider: Literal["simulator", "macos_native"] = Field(
+        default="simulator",
+        description=(
+            "Local STT implementation behind STTProvider. Defaults to simulator; "
+            "macos_native is an opt-in macOS subprocess adapter."
+        ),
+    )
+    macos_speech_binary_path: Path | None = Field(
+        default=None,
+        description="Optional path to compiled homeguard-macos-speech executable.",
+    )
+    macos_speech_locale: str = Field(
+        default="en-US",
+        min_length=2,
+        max_length=16,
+        description="Locale passed to on-device macOS Speech recognizer.",
+    )
+    macos_speech_timeout_sec: float = Field(
+        default=15.0,
+        ge=1.0,
+        le=30.0,
+        description="Bounded execution timeout in seconds for macOS Speech subprocess.",
+    )
+    macos_speech_fallback_to_simulator: bool = Field(
+        default=True,
+        description="Fall back to SimulatedSTTProvider in degraded mode if macOS STT fails.",
+    )
 
 
 class SecuritySettings(BaseModel):

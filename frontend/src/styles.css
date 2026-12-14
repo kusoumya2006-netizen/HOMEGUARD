@@ -913,3 +913,228 @@ a:focus-visible {
   box-shadow: 0 22px 48px rgba(38, 34, 30, 0.16);
   padding: 1.45rem 1.55rem;
 }
+
+.hg-subtabs {
+  margin-top: 0.9rem;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+  border-top: 1px solid var(--hg-border);
+  padding-top: 0.85rem;
+}
+
+.hg-subtab-btn {
+  border: 1px solid var(--hg-border);
+  background: var(--hg-stone);
+  color: var(--hg-slate);
+  border-radius: 999px;
+  padding: 0.38rem 0.88rem;
+  font-size: 0.86rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.hg-subtab-btn-active {
+  background: var(--hg-charcoal);
+  border-color: var(--hg-charcoal);
+  color: #ffffff;
+}
+
+.hg-exp-control-group {
+  padding-bottom: 0.75rem;
+  margin-bottom: 0.75rem;
+  border-bottom: 1px solid var(--hg-border);
+}
+
+.hg-exp-inline-form {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  align-items: center;
+}
+
+.hg-exp-inline-form .hg-input {
+  flex: 1 1 200px;
+}
+
+.hg-exp-detail-box {
+  padding: 1rem 1.1rem;
+  border-radius: 12px;
+  border: 1px solid var(--hg-border);
+  background: var(--hg-ivory);
+}
+
+.hg-arch-diagram {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  gap: 0.65rem;
+}
+
+.hg-arch-node {
+  text-align: left;
+  padding: 0.75rem 0.9rem;
+  border-radius: 12px;
+  border: 1px solid var(--hg-border);
+  background: var(--hg-card);
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+  cursor: pointer;
+}
+
+.hg-arch-node-selected {
+  border-color: var(--hg-terracotta);
+  background: var(--hg-terracotta-soft);
+}
+
+.hg-clean-list {
+  margin: 0.35rem 0 0;
+  padding-left: 1.1rem;
+  display: grid;
+  gap: 0.3rem;
+}
+
+.hg-banner {
+  padding: 0.75rem 0.95rem;
+  border-radius: 12px;
+  border: 1px solid var(--hg-border-strong);
+  background: var(--hg-stone);
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.65rem;
+  font-size: 0.9rem;
+}
+
+.hg-guide-launcher {
+  position: fixed;
+  right: 1.25rem;
+  bottom: 1.25rem;
+  z-index: 45;
+  border: 1px solid var(--hg-terracotta);
+  background: var(--hg-terracotta);
+  color: #ffffff;
+  border-radius: 999px;
+  padding: 0.65rem 1.1rem;
+  font-weight: 600;
+  font-size: 0.9rem;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  cursor: pointer;
+  box-shadow: 0 10px 26px rgba(34, 32, 29, 0.18);
+}
+
+.hg-guide-panel {
+  position: fixed;
+  right: 1.25rem;
+  bottom: 1.25rem;
+  z-index: 50;
+  width: min(430px, calc(100vw - 1.5rem));
+  max-height: min(640px, calc(100vh - 2.5rem));
+  border-radius: 16px;
+  border: 1px solid var(--hg-border-strong);
+  background: var(--hg-card);
+  box-shadow: 0 20px 44px rgba(34, 32, 29, 0.18);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.hg-guide-panel-min {
+  max-height: none;
+}
+
+.hg-guide-header {
+  padding: 0.75rem 0.95rem;
+  background: var(--hg-stone);
+  border-bottom: 1px solid var(--hg-border);
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.hg-guide-body {
+  padding: 0.8rem 0.95rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+  overflow: hidden;
+}
+
+.hg-guide-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.45rem;
+}
+
+.hg-guide-messages {
+  overflow-y: auto;
+  max-height: 290px;
+  display: flex;
+  flex-direction: column;
+  gap: 0.55rem;
+  padding-right: 0.2rem;
+}
+
+.hg-guide-msg {
+  padding: 0.65rem 0.8rem;
+  border-radius: 12px;
+  font-size: 0.88rem;
+  line-height: 1.45;
+}
+
+.hg-guide-msg-user {
+  align-self: flex-end;
+  background: var(--hg-terracotta-soft);
+  border: 1px solid var(--hg-border);
+}
+
+.hg-guide-msg-assistant {
+  background: var(--hg-ivory);
+  border: 1px solid var(--hg-border);
+}
+
+.hg-guide-chapters {
+  margin-top: 0.55rem;
+  display: grid;
+  gap: 0.4rem;
+}
+
+.hg-guide-chapter {
+  padding: 0.45rem 0.6rem;
+  border-radius: 8px;
+  background: var(--hg-card);
+  border: 1px solid var(--hg-border);
+}
+
+.hg-guide-suggestions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+}
+
+.hg-guide-chip {
+  border: 1px solid var(--hg-border);
+  background: var(--hg-stone);
+  color: var(--hg-charcoal);
+  border-radius: 999px;
+  padding: 0.25rem 0.65rem;
+  font-size: 0.78rem;
+  cursor: pointer;
+  text-align: left;
+}
+
+.hg-guide-form {
+  display: flex;
+  gap: 0.45rem;
+  align-items: center;
+}
+
+.hg-guide-form .hg-input {
+  flex: 1;
+}

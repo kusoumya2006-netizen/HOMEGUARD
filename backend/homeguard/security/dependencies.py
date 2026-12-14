@@ -8,6 +8,7 @@ from fastapi import Depends, HTTPException, Request, status
 
 from homeguard.config.settings import HomeguardSettings
 from homeguard.persistence.auth_repository import AuthRepository
+from homeguard.persistence.errors import PersistenceError
 from homeguard.security.rbac import PermissionDomain, is_action_permitted, requires_step_up
 from homeguard.security.sessions import (
     CSRF_HEADER_NAME,
@@ -39,7 +40,13 @@ def require_authenticated_session_allow_pending(request: Request) -> AuthSession
         )
     repo = getattr(request.app.state, "auth_repository", None)
     if isinstance(repo, AuthRepository):
-        account = repo.get_account_by_id(session.account_id)
+        try:
+            account = repo.get_account_by_id(session.account_id)
+        except PersistenceError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail=f"Authentication storage unavailable: {exc.error_code}",
+            ) from exc
         if account is None or not account.active:
             store.revoke_account_sessions(session.account_id)
             raise HTTPException(

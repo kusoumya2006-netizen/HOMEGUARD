@@ -4,19 +4,19 @@
 
 ### Physical devices
 
-The checked-in application composition uses a simulated door adapter and simulated button/audio providers. A generic adapter interface is not proof of a working physical device integration. No SwitchBot adapter or live-device test is verified here.
+The checked-in application composition defaults to `SimulatorAdapter` and simulated button/audio providers. An API-ready, fail-closed `DeferredClientDoorAdapter` package (`backend/homeguard/adapters/door/deferred_client/`) prepares protocol-agnostic vendor onboarding. Installation photos show an external SwitchBot Keypad Touch and an interior SwitchBot motorized lock (circular thumbturn with wood-grain cover), but the exact lock model, SwitchBot Hub presence, firmware, and API/protocol access remain unconfirmed client dependencies (see [HARDWARE_INTEGRATION.md](HARDWARE_INTEGRATION.md) and [CLIENT_INTEGRATION_CHECKLIST.md](CLIENT_INTEGRATION_CHECKLIST.md)).
 
 ### Speech and local AI
 
-The app wires simulated STT, TTS and audio-device implementations. The repository includes an optional local LLM adapter boundary, but this must not be interpreted as a fully packaged, benchmarked or production-running local inference pipeline.
+The app defaults to simulated STT, TTS and audio-device providers (`adapters.speech_provider = "simulator"`). An experimental macOS on-device Speech subprocess bridge (`native/macos_speech/` + `MacOSNativeSTTProvider`) is implemented and unit-tested behind `STTProvider`, while continuous native microphone `AudioDevicePort` capture, local TTS replacement, `.app` TCC bundling, and child acoustic validation remain open work. The optional local LLM adapter remains strictly non-authoritative with deterministic fallback.
 
 ### Deployment and key custody
 
 Development key-provider behavior exists. Production OS-backed key storage, appliance provisioning, TLS certificate lifecycle, firewall policy, unattended restart and update strategy need deployment-specific work and validation.
 
-### Dashboard regression status
+### Dashboard & routine management status
 
-TOTP QR enrollment and household member removal have had reported UI issues during development. Their presence in the code is not proof that the end-to-end browser flows are correct. Re-test both on the current checkout before marking them complete.
+Two-phase TOTP QR enrollment, household member creation/removal, complete Routine CRUD (create, edit, reorder, and delete with historical verification protection), and post-session simulator heartbeat recovery (`Send Door Heartbeat`) have been implemented and covered by automated tests and local verification checks. Further multi-session endurance and mobile/browser regression sweeps should accompany any hardware integration work.
 
 ### Scheduler operations
 

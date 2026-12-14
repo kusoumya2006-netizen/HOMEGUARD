@@ -288,6 +288,7 @@ export type DashboardTab =
   | "routine"
   | "safety"
   | "activity"
+  | "experience"
   | "settings"
   | "diagnostics";
 
@@ -295,4 +296,192 @@ export interface LiveStreamEventItem {
   id: string;
   eventType: string;
   receivedAtIso: string;
+}
+
+export interface ExperienceStageExplanation {
+  index: number;
+  stage_key: string;
+  title: string;
+  what_happened: string;
+  component: string;
+  state_change: string;
+  why_decision: string;
+  next_step: string;
+  fsm_state: FsmState;
+  arrival_status: ArrivalStatus | null;
+  timestamp_utc: string;
+}
+
+export interface ExperienceFsmTransition {
+  from_state: FsmState | null;
+  to_state: FsmState;
+  trigger: string;
+  timestamp_utc: string;
+}
+
+export interface ExperienceAuditInsight {
+  event_id: string;
+  timestamp_utc: string;
+  action: string;
+  actor_role: string;
+  outcome: string;
+  explanation: string;
+}
+
+export interface ExperienceDemoStep {
+  step_id: string;
+  step_order: number;
+  title: string;
+  prompt_template: string;
+  verification_mode: VerificationStatus;
+  status: "pending" | "active" | "completed";
+  verification_status: VerificationStatus | null;
+  completed_at_utc: string | null;
+}
+
+export interface VirtualHardwareEventItem {
+  id: string;
+  simulated: boolean;
+  event_source: string;
+  timestamp_utc: string;
+  adapter_status: string;
+  processing_result: string;
+  fsm_transition: string;
+}
+
+export interface VirtualHardwareLabState {
+  simulated_only: boolean;
+  notice: string;
+  aiphone: {
+    device_label: string;
+    state: "IDLE" | "INCOMING_CALL" | "ACCEPTED" | "ENDED" | "UNAVAILABLE" | "RECOVERED";
+    intercom_isolated: boolean;
+    last_event_utc: string | null;
+  };
+  switchbot: {
+    device_label: string;
+    adapter_id: string;
+    lock_state: "LOCKED" | "UNLOCKED";
+    door_state: "OPEN" | "CLOSED" | "UNKNOWN";
+    connected: boolean;
+    health_state: string;
+    last_error_code: string | null;
+    uses_door_adapter_port: boolean;
+  };
+  events: VirtualHardwareEventItem[];
+}
+
+export interface ExperienceDemoState {
+  isolated: boolean;
+  data_boundary: string;
+  paused_by_user: boolean;
+  fsm_state: FsmState;
+  arrival_status: ArrivalStatus | null;
+  identity_verified: boolean;
+  session_id: string | null;
+  current_step_id: string | null;
+  current_step_title: string | null;
+  routine_steps: ExperienceDemoStep[];
+  help_active: boolean;
+  emergency_active: boolean;
+  alarm_silenced: boolean;
+  emergency_alert_id: string | null;
+  door_adapter: {
+    adapter_id: string;
+    health_state: string;
+    connected: boolean;
+    door_state: string;
+    error_code: string | null;
+  };
+  current_stage: ExperienceStageExplanation | null;
+  stage_history: ExperienceStageExplanation[];
+  fsm_transitions: ExperienceFsmTransition[];
+  audit_insights: ExperienceAuditInsight[];
+  hardware_lab?: VirtualHardwareLabState;
+  recommended_next_action: { action: string; label: string };
+}
+
+export interface ArchitectureModuleItem {
+  id: string;
+  title: string;
+  layer: string;
+  status: string;
+  beginner_summary: string;
+  technical_summary: string;
+  why_exists: string;
+  interactions: string;
+  real_example: string;
+  safety_boundary: string;
+  source_files: string[];
+}
+
+export interface ExperienceArchitectureResponse {
+  modules: ArchitectureModuleItem[];
+  verification_categories: Array<{ code: string; label: string; rule: string }>;
+  grounded_docs: string[];
+  physical_hardware_note: string;
+}
+
+export interface GuidePresentationChapter {
+  chapter: string;
+  status: string;
+  summary: string;
+}
+
+export interface GuideResponse {
+  ai_generated_label: string;
+  offline_fallback_used: boolean;
+  cloud_ai_used: boolean;
+  section: string;
+  skill_level: "beginner" | "technical";
+  presentation_mode: boolean;
+  refused_for_safety: boolean;
+  answer: string;
+  grounded_sources: string[];
+  suggested_questions: string[];
+  recommended_demo_action: { action: string; label: string } | null;
+  presentation_chapters: GuidePresentationChapter[];
+  safety_boundary_note: string;
+}
+
+export interface SessionHistoryItem {
+  session_id: string;
+  routine_id: string;
+  routine_name: string;
+  arrival_status: ArrivalStatus;
+  fsm_state: FsmState;
+  started_at_utc: string;
+  ended_at_utc: string | null;
+  completed_step_count: number;
+  session_event_count: number;
+  protected_by_audit_history: boolean;
+}
+
+export interface PrivacyOverviewResponse {
+  counts: {
+    active_routines: number;
+    archived_routines: number;
+    sessions_preserved: number;
+    immutable_audit_events: number;
+    active_accounts: number;
+  };
+  zero_transcript_mode: boolean;
+  transcript_ttl_days: number;
+  encryption: string;
+  demo_separation: string;
+  never_logged_or_retained: string[];
+  stored_categories: Array<{
+    category: string;
+    purpose: string;
+    deletable: string;
+  }>;
+}
+
+export interface HouseholdCleanupResponse {
+  status: string;
+  deactivated_caregivers: string[];
+  revoked_sessions: number;
+  archived_routines: string[];
+  scrubbed_expired_transcript_rows: number;
+  preserved: string[];
 }

@@ -26,6 +26,9 @@
     "src/SafetyView.tsx",
     "src/ActivityView.tsx",
     "src/SettingsView.tsx",
+    "src/DataPrivacyCentre.tsx",
+    "src/ExperienceCentreView.tsx",
+    "src/HomeguardGuideDrawer.tsx",
     "src/DiagnosticsView.tsx"
   ]
 }

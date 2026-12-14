@@ -88,6 +88,7 @@ export function HomeView({
 
   const canConfirmArrival =
     snapshot?.session_id != null &&
+    !snapshot?.ended_at_utc &&
     (snapshot.arrival_status === "DOOR_OPEN_DETECTED" ||
       snapshot.arrival_status === "CHILD_SELF_CONFIRMED");
 
@@ -98,6 +99,8 @@ export function HomeView({
       snapshot?.storage_unavailable ||
       snapshot?.degraded_mode,
   );
+
+  const isSimulatedDoor = Boolean(door?.adapter_id?.startsWith("simulator"));
 
   const doorPhysicalLabel =
     door?.door_state === "OPEN"
@@ -400,18 +403,24 @@ export function HomeView({
           <div className="hg-health-list">
             <div className="hg-health-row">
               <div>
-                <strong>Door sensor</strong>
+                <strong>Door sensor{isSimulatedDoor ? " (Simulated)" : ""}</strong>
                 <div className="hg-small">{doorSummary}</div>
               </div>
               <span
                 className={`hg-badge ${
-                  (snapshot?.door_adapter_health ?? door?.health_state ?? "").toLowerCase() ===
-                    "healthy" || readiness?.checks.door_adapter === "ok"
-                    ? "hg-badge-ok"
-                    : ""
+                  isSimulatedDoor
+                    ? "hg-badge-warn"
+                    : (snapshot?.door_adapter_health ?? door?.health_state ?? "").toLowerCase() ===
+                          "healthy" || readiness?.checks.door_adapter === "ok"
+                      ? "hg-badge-ok"
+                      : ""
                 }`}
               >
-                {readiness?.checks.door_adapter === "disabled" ? "Standby" : "Ready"}
+                {readiness?.checks.door_adapter === "disabled"
+                  ? "Hardware pending"
+                  : isSimulatedDoor
+                    ? "Simulated"
+                    : "Ready"}
               </span>
             </div>
 

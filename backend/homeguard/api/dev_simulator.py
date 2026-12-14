@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from datetime import datetime
 from typing import Any
 
@@ -407,7 +408,9 @@ async def set_door_cooldown_state(
         connected=health.connected,
         last_heartbeat_utc=health.last_heartbeat_utc,
         active_session_cooldown=adapter.cooldown.is_session_active(payload.door_id),
-        latest_door_event=_read_latest_door_event(request, adapter.adapter_id),
+        latest_door_event=await asyncio.to_thread(
+            _read_latest_door_event, request, adapter.adapter_id
+        ),
     )
 
 
@@ -428,7 +431,9 @@ async def get_door_simulator_state(
         connected=health.connected,
         last_heartbeat_utc=health.last_heartbeat_utc,
         active_session_cooldown=adapter.cooldown.is_session_active(door_id),
-        latest_door_event=_read_latest_door_event(request, adapter.adapter_id),
+        latest_door_event=await asyncio.to_thread(
+            _read_latest_door_event, request, adapter.adapter_id
+        ),
     )
 
 

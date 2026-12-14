@@ -50,4 +50,6 @@ tmp/
 *.tmp
 *.log
 local_dev_data/
+.build/
+.swiftpm/
 .DS_Store

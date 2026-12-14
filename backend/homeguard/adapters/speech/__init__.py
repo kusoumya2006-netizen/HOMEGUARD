@@ -10,6 +10,7 @@ from homeguard.adapters.speech.buffers import (
     UtteranceRamBuffer,
     WakeWordRingBuffer,
 )
+from homeguard.adapters.speech.macos_native import MacOSNativeSTTProvider
 from homeguard.adapters.speech.mic_controller import MicStateController
 from homeguard.adapters.speech.models import (
     AudioBufferCapacityError,
@@ -53,6 +54,7 @@ __all__ = [
     "LocalAudioPlaybackAdapter",
     "MAX_UTTERANCE_SECONDS",
     "MAX_WAKEWORD_RING_SECONDS",
+    "MacOSNativeSTTProvider",
     "MicStateController",
     "MicStatusSnapshot",
     "ORPHAN_WATCHDOG_TIMEOUT_SEC",

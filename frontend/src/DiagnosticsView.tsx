@@ -8,6 +8,7 @@ import type {
 
 export interface DiagnosticsCallbacks {
   onSimulateDoorOpen: () => void;
+  onSendDoorHeartbeat?: () => void;
   onResetCooldown: () => void;
   onConfirmChild: () => void;
   onDismissArrival: () => void;
@@ -86,6 +87,11 @@ export function DiagnosticsView({
             <button type="button" className="hg-btn" disabled={busy} onClick={actions.onResetCooldown}>
               Reset 120s Demo Cooldown
             </button>
+            {actions.onSendDoorHeartbeat ? (
+              <button type="button" className="hg-btn" disabled={busy} onClick={actions.onSendDoorHeartbeat}>
+                Send Door Heartbeat
+              </button>
+            ) : null}
           </div>
 
           <div className="hg-stack" style={{ gap: "0.55rem" }}>
@@ -165,7 +171,12 @@ export function DiagnosticsView({
             <dt>Raw arrival_status</dt>
             <dd><code>{parentSnapshot?.arrival_status ?? session?.arrival_status ?? "NONE"}</code></dd>
             <dt>Session ID</dt>
-            <dd><code>{parentSnapshot?.session_id ?? session?.session_id ?? "None"}</code></dd>
+            <dd>
+              <code>
+                {parentSnapshot?.session_id ?? session?.session_id ?? "None"}
+                {parentSnapshot?.ended_at_utc ? " (completed)" : ""}
+              </code>
+            </dd>
             <dt>SSE stream</dt>
             <dd><code>{sseConnected ? "CONNECTED" : "STANDBY"}</code> {sseLastEvent ? `(${sseLastEvent})` : ""}</dd>
             <dt>SQLCipher database</dt>

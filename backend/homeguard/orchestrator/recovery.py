@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 from collections.abc import Callable
@@ -131,7 +132,7 @@ class OperationalRecoveryCoordinator:
                 error_code="EMERGENCY_STILL_ACTIVE",
             )
 
-        if not self.verify_storage_healthy_only():
+        if not await asyncio.to_thread(self.verify_storage_healthy_only):
             raise PersistenceError(
                 "Gate 1 STORAGE_HEALTHY failed; remaining in DEGRADED_RECOVERY_MODE.",
                 error_code="RECOVERY_STORAGE_UNHEALTHY",
@@ -152,108 +153,113 @@ class OperationalRecoveryCoordinator:
         # Gate 3: Close stale sessions as ENDED_BY_STORAGE_RECOVERY, cancel reminders, audit.
         now_iso = datetime.now(tz=UTC).isoformat()
         audit_id = f"evt-{uuid4()}"
-        closed_count = 0
-        cancelled_count = 0
-        with self._writer_coordinator.acquire():
-            conn = open_encrypted_connection(
-                self._db_path,
-                self._key_provider.get_primary_dek(),
-                readonly=False,
-            )
-            try:
-                conn.execute("BEGIN IMMEDIATE;")
-                open_rows = conn.execute(
-                    "SELECT id FROM SESSIONS WHERE ended_at_utc IS NULL;"
-                ).fetchall()
-                for row in open_rows:
-                    sid = str(row[0])
-                    idem = build_transition_idempotency_key(
-                        sid, None, "ENDED_BY_STORAGE_RECOVERY", now_iso
+
+        def _reconcile_in_tx() -> tuple[int, int]:
+            closed = 0
+            cancelled = 0
+            with self._writer_coordinator.acquire():
+                conn = open_encrypted_connection(
+                    self._db_path,
+                    self._key_provider.get_primary_dek(),
+                    readonly=False,
+                )
+                try:
+                    conn.execute("BEGIN IMMEDIATE;")
+                    open_rows = conn.execute(
+                        "SELECT id FROM SESSIONS WHERE ended_at_utc IS NULL;"
+                    ).fetchall()
+                    for row in open_rows:
+                        sid = str(row[0])
+                        idem = build_transition_idempotency_key(
+                            sid, None, "ENDED_BY_STORAGE_RECOVERY", now_iso
+                        )
+                        conn.execute(
+                            """
+                            UPDATE SESSIONS
+                            SET fsm_state = ?,
+                                current_step_id = NULL,
+                                ended_at_utc = ?,
+                                completion_idempotency_key = ?
+                            WHERE id = ?;
+                            """,
+                            (FsmState.IDLE.value, now_iso, idem, sid),
+                        )
+                        conn.execute(
+                            """
+                            INSERT OR IGNORE INTO SESSION_EVENTS (
+                                id, session_id, transition_idempotency_key, event_type, actor,
+                                structured_payload_json, transcript_text_nullable,
+                                created_at_utc, transcript_expires_at_utc
+                            ) VALUES (?, ?, ?, 'SESSION_END', 'SYSTEM', ?, NULL, ?, NULL);
+                            """,
+                            (
+                                f"evt-{uuid4()}",
+                                sid,
+                                idem,
+                                json.dumps(
+                                    {"close_reason": "ENDED_BY_STORAGE_RECOVERY"},
+                                    sort_keys=True,
+                                ),
+                                now_iso,
+                            ),
+                        )
+                        closed += 1
+
+                    cur = conn.execute(
+                        """
+                        UPDATE REMINDER_JOBS
+                        SET status = 'CANCELLED'
+                        WHERE status IN ('PENDING', 'PAUSED_FOR_HELP', 'CLAIMED');
+                        """
+                    )
+                    cancelled = int(cur.rowcount or 0)
+
+                    audit_idem = build_transition_idempotency_key(
+                        "system", None, "OPERATIONAL_RECOVERY_AUTHORIZED", now_iso
                     )
                     conn.execute(
                         """
-                        UPDATE SESSIONS
-                        SET fsm_state = ?,
-                            current_step_id = NULL,
-                            ended_at_utc = ?,
-                            completion_idempotency_key = ?
-                        WHERE id = ?;
-                        """,
-                        (FsmState.IDLE.value, now_iso, idem, sid),
-                    )
-                    conn.execute(
-                        """
-                        INSERT OR IGNORE INTO SESSION_EVENTS (
-                            id, session_id, transition_idempotency_key, event_type, actor,
-                            structured_payload_json, transcript_text_nullable,
-                            created_at_utc, transcript_expires_at_utc
-                        ) VALUES (?, ?, ?, 'SESSION_END', 'SYSTEM', ?, NULL, ?, NULL);
+                        INSERT INTO AUDIT_LOGS (
+                            event_id, transition_idempotency_key, timestamp_utc,
+                            actor_id, actor_role, source_ip, action, target_id,
+                            before_state_json, after_state_json, outcome
+                        ) VALUES (?, ?, ?, ?, ?, ?, 'OPERATIONAL_RECOVERY_AUTHORIZED', 'system',
+                                  ?, ?, 'OK');
                         """,
                         (
-                            f"evt-{uuid4()}",
-                            sid,
-                            idem,
+                            audit_id,
+                            audit_idem,
+                            now_iso,
+                            actor_id,
+                            actor_role.value,
+                            source_ip,
+                            json.dumps({"degraded_mode": True}),
                             json.dumps(
-                                {"close_reason": "ENDED_BY_STORAGE_RECOVERY"},
+                                {
+                                    "recovery_gate_state": (
+                                        RecoveryGateState.SESSION_RECONCILIATION_COMPLETE.value
+                                    ),
+                                    "closed_sessions": closed,
+                                    "cancelled_reminders": cancelled,
+                                },
                                 sort_keys=True,
                             ),
-                            now_iso,
                         ),
                     )
-                    closed_count += 1
+                    conn.commit()
+                    return closed, cancelled
+                except Exception as exc:
+                    with suppress(Exception):
+                        if conn.in_transaction:
+                            conn.rollback()
+                    raise PersistenceError(
+                        f"Gate 3 session reconciliation failed: {exc}",
+                        error_code="RECOVERY_RECONCILIATION_FAILED",
+                    ) from exc
+                finally:
+                    conn.close()
 
-                cur = conn.execute(
-                    """
-                    UPDATE REMINDER_JOBS
-                    SET status = 'CANCELLED'
-                    WHERE status IN ('PENDING', 'PAUSED_FOR_HELP', 'CLAIMED');
-                    """
-                )
-                cancelled_count = int(cur.rowcount or 0)
-
-                audit_idem = build_transition_idempotency_key(
-                    "system", None, "OPERATIONAL_RECOVERY_AUTHORIZED", now_iso
-                )
-                conn.execute(
-                    """
-                    INSERT INTO AUDIT_LOGS (
-                        event_id, transition_idempotency_key, timestamp_utc,
-                        actor_id, actor_role, source_ip, action, target_id,
-                        before_state_json, after_state_json, outcome
-                    ) VALUES (?, ?, ?, ?, ?, ?, 'OPERATIONAL_RECOVERY_AUTHORIZED', 'system',
-                              ?, ?, 'OK');
-                    """,
-                    (
-                        audit_id,
-                        audit_idem,
-                        now_iso,
-                        actor_id,
-                        actor_role.value,
-                        source_ip,
-                        json.dumps({"degraded_mode": True}),
-                        json.dumps(
-                            {
-                                "recovery_gate_state": (
-                                    RecoveryGateState.SESSION_RECONCILIATION_COMPLETE.value
-                                ),
-                                "closed_sessions": closed_count,
-                                "cancelled_reminders": cancelled_count,
-                            },
-                            sort_keys=True,
-                        ),
-                    ),
-                )
-                conn.commit()
-            except Exception as exc:
-                with suppress(Exception):
-                    if conn.in_transaction:
-                        conn.rollback()
-                raise PersistenceError(
-                    f"Gate 3 session reconciliation failed: {exc}",
-                    error_code="RECOVERY_RECONCILIATION_FAILED",
-                ) from exc
-            finally:
-                conn.close()
+        closed_count, cancelled_count = await asyncio.to_thread(_reconcile_in_tx)
 
         self._state = RecoveryGateState.SESSION_RECONCILIATION_COMPLETE
         self._degraded_active = False

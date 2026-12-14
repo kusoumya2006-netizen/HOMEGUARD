@@ -24,6 +24,9 @@ import {
   SettingsView,
 } from "../node_modules/.tmp-test-dist/SettingsView.js";
 import { DiagnosticsView } from "../node_modules/.tmp-test-dist/DiagnosticsView.js";
+import { ExperienceCentreView } from "../node_modules/.tmp-test-dist/ExperienceCentreView.js";
+import { HomeguardGuideDrawer } from "../node_modules/.tmp-test-dist/HomeguardGuideDrawer.js";
+import { DataPrivacyCentre } from "../node_modules/.tmp-test-dist/DataPrivacyCentre.js";
 import { SignInView } from "../node_modules/.tmp-test-dist/SignInView.js";
 
 const NOOP_ACTIONS = {
@@ -1507,5 +1510,516 @@ test("Voice-only task completion API client, diagnostics simulator UI, and paren
   assert.match(homeHtml, /Take a bath/);
   assert.match(homeHtml, /Child reported/);
   assert.match(homeHtml, /Parent verified/);
+  assert.match(homeHtml, /Door sensor \(Simulated\)/);
   assert.doesNotMatch(homeHtml, /Voice-Only Child Turn/);
+
+  const disabledDoorHtml = renderToStaticMarkup(
+    createElement(HomeView, {
+      snapshot: fiveStepParentSnapshot,
+      routines: fiveStepRoutines,
+      door: null,
+      readiness: {
+        status: "ready",
+        service: "homeguard-ai",
+        version: "0.1.0",
+        phase: "phase-8",
+        checks: {
+          process: "ok",
+          configuration: "ok",
+          database: "ok",
+          door_adapter: "disabled",
+          speech_pipeline: "ok",
+          lan_security: "ok",
+        },
+        database_ready: true,
+        recovery_ready: true,
+        capacity_ok: true,
+        lan_exposure_allowed: false,
+      },
+      busy: false,
+      onConfirmArrival: () => {},
+      onAckEmergency: () => {},
+      onNavigate: () => {},
+    }),
+  );
+  assert.match(disabledDoorHtml, /Hardware pending/);
+
+  const activityArrivalHtml = renderToStaticMarkup(
+    createElement(ActivityView, {
+      authSession: {
+        account_id: "acc-1",
+        username: "parent",
+        role: "ADMIN_PARENT",
+        csrf_token: "csrf-1",
+        step_up_valid: true,
+        totp_enabled: false,
+        caregiver_accounts_enabled: false,
+      },
+      auditLogs: [
+        {
+          event_id: "evt-arr-1",
+          timestamp_utc: "2026-12-14T04:00:00Z",
+          actor_id: "parent",
+          actor_role: "ADMIN_PARENT",
+          source_ip: "127.0.0.1",
+          action: "CONFIRM_ARRIVAL",
+          target_id: "sess-1",
+          outcome: "OK",
+        },
+        {
+          event_id: "evt-rem-1",
+          timestamp_utc: "2026-12-14T04:01:00Z",
+          actor_id: "parent",
+          actor_role: "ADMIN_PARENT",
+          source_ip: "127.0.0.1",
+          action: "HOUSEHOLD_MEMBER_REMOVED",
+          target_id: "cg-1",
+          outcome: "OK",
+        },
+      ],
+      liveEvents: [],
+      busy: false,
+    }),
+  );
+  assert.match(activityArrivalHtml, /Arrival confirmed by parent/);
+  assert.match(activityArrivalHtml, /Household member removed by Admin Parent/);
+});
+
+test("DiagnosticsView renders Send Door Heartbeat control and completed session indicator, and API client posts /dev/simulator/door/heartbeat", async () => {
+  const diagHtml = renderToStaticMarkup(
+    createElement(DiagnosticsView, {
+      devSnapshot: null,
+      parentSnapshot: {
+        session_id: "sess-completed-1",
+        fsm_state: "IDLE",
+        arrival_status: "PARENT_CONFIRMED",
+        identity_verified: true,
+        degraded_mode: false,
+        degraded_error_code: null,
+        recovery_gate_state: "SESSION_RECONCILIATION_COMPLETE",
+        current_step_id: null,
+        routine_id: "routine-demo-arrival",
+        started_at_utc: "2026-12-14T04:00:00Z",
+        ended_at_utc: "2026-12-14T04:05:00Z",
+        emergency_active: false,
+        preempted_from_state: null,
+        alarm_silenced: false,
+        storage_unavailable: false,
+        durable_persisted: false,
+        alert_id: null,
+        help_active: false,
+        help_escalated: false,
+        mic_state: "CAPTURE_INACTIVE",
+        door_adapter_health: "OFFLINE",
+        latest_door_event: null,
+        steps: [],
+      },
+      readiness: null,
+      connectionStatus: "connected",
+      sseConnected: true,
+      sseLastEvent: null,
+      busy: false,
+      actions: {
+        ...NOOP_ACTIONS,
+        onSendDoorHeartbeat: () => {},
+      },
+    }),
+  );
+  assert.match(diagHtml, /Send Door Heartbeat/);
+  assert.match(diagHtml, /sess-completed-1 \(completed\)/);
+
+  const calls = [];
+  const client = new HomeguardDemoApiClient(async (input, init) => {
+    calls.push({ url: String(input), method: init?.method ?? "GET" });
+    return new Response(JSON.stringify({ disposition: "EMITTED" }), {
+      status: 200,
+      headers: { "Content-Type": "application/json" },
+    });
+  }, "http://127.0.0.1:8443");
+  await client.sendDoorHeartbeat();
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].url, "http://127.0.0.1:8443/dev/simulator/door/heartbeat");
+  assert.equal(calls[0].method, "POST");
+});
+
+test("RoutineView supports complete CRUD controls, non-active Pause hiding, and parent API delete/reorder", async () => {
+  const completedRoutineHtml = renderToStaticMarkup(
+    createElement(RoutineView, {
+      role: "ADMIN_PARENT",
+      snapshot: {
+        session_id: "sess-ended-1",
+        fsm_state: "IDLE",
+        arrival_status: "PARENT_CONFIRMED",
+        identity_verified: true,
+        degraded_mode: false,
+        degraded_error_code: null,
+        recovery_gate_state: "SESSION_RECONCILIATION_COMPLETE",
+        current_step_id: null,
+        routine_id: "routine-demo-arrival",
+        started_at_utc: "2026-12-14T04:00:00Z",
+        ended_at_utc: "2026-12-14T04:10:00Z",
+        emergency_active: false,
+        preempted_from_state: null,
+        alarm_silenced: false,
+        storage_unavailable: false,
+        durable_persisted: false,
+        alert_id: null,
+        help_active: false,
+        help_escalated: false,
+        mic_state: "CAPTURE_INACTIVE",
+        door_adapter_health: "HEALTHY",
+        latest_door_event: null,
+        steps: [],
+      },
+      routines: [
+        {
+          id: "routine-demo-arrival",
+          child_id: "child-demo-1",
+          name: "After-School Routine",
+          window_start_local: "15:00",
+          window_end_local: "20:00",
+          cutoff_local: "20:30",
+          active: true,
+          steps: [
+            {
+              id: "step-1",
+              step_order: 1,
+              title: "Put backpack away",
+              prompt_template: "Put your backpack away.",
+              verification_mode: "CHILD_REPORTED",
+              is_blocking: false,
+              reminder_interval_sec: 180,
+              max_reminders: 3,
+              sensor_id: null,
+              expected_sensor_event: null,
+              established_physical_fact: null,
+            },
+            {
+              id: "step-custom-1",
+              step_order: 2,
+              title: "Hang coat",
+              prompt_template: "Hang your coat.",
+              verification_mode: "PARENT_VERIFIED",
+              is_blocking: false,
+              reminder_interval_sec: 180,
+              max_reminders: 3,
+              sensor_id: null,
+              expected_sensor_event: null,
+              established_physical_fact: null,
+            },
+          ],
+        },
+      ],
+      busy: false,
+      onPauseSession: () => {},
+      onResumeSession: () => {},
+      onOverrideStep: () => {},
+      onSaveStep: () => {},
+      onDeleteStep: () => {},
+      onReorderSteps: () => {},
+    }),
+  );
+  assert.doesNotMatch(completedRoutineHtml, /Pause monitoring/);
+  assert.match(completedRoutineHtml, /Last session completed/);
+  assert.match(completedRoutineHtml, /Move up/);
+  assert.match(completedRoutineHtml, /Move down/);
+  assert.match(completedRoutineHtml, /Delete step/);
+  assert.match(completedRoutineHtml, /value="step-custom-3"/);
+
+  const calls = [];
+  const parentClient = new HomeguardParentApiClient(
+    async (input, init) => {
+      calls.push({
+        url: String(input),
+        method: init?.method ?? "GET",
+        csrf: new Headers(init?.headers).get("X-CSRF-Token"),
+      });
+      return new Response(JSON.stringify({ steps: [] }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    },
+    "http://127.0.0.1:8443",
+  );
+  parentClient.setCsrfToken("csrf-token-1");
+  await parentClient.deleteRoutineStep("routine-demo-arrival", "step-custom-1");
+  await parentClient.reorderRoutineSteps("routine-demo-arrival", ["step-custom-1", "step-1"]);
+  assert.equal(calls[0].method, "DELETE");
+  assert.equal(calls[0].csrf, "csrf-token-1");
+  assert.equal(
+    calls[0].url,
+    "http://127.0.0.1:8443/api/v1/routines/routine-demo-arrival/steps/step-custom-1",
+  );
+  assert.equal(calls[1].method, "POST");
+  assert.equal(calls[1].csrf, "csrf-token-1");
+  assert.equal(
+    calls[1].url,
+    "http://127.0.0.1:8443/api/v1/routines/routine-demo-arrival/steps/reorder",
+  );
+});
+
+test("ExperienceCentreView, HomeguardGuideDrawer, and DataPrivacyCentre render & wire APIs", async () => {
+  const demoState = {
+    isolated: true,
+    data_boundary: "ephemeral_temp_sqlcipher_sandbox",
+    paused_by_user: false,
+    fsm_state: "ARRIVAL_CONFIRMATION",
+    arrival_status: "DOOR_OPEN_DETECTED",
+    identity_verified: false,
+    session_id: "sess-exp-1",
+    current_step_id: null,
+    current_step_title: null,
+    routine_steps: [
+      {
+        step_id: "step-demo-1",
+        step_order: 1,
+        title: "Put your backpack in its place",
+        prompt_template: "Put your backpack in its place",
+        verification_mode: "CHILD_REPORTED",
+        status: "pending",
+        verification_status: null,
+        completed_at_utc: null,
+      },
+    ],
+    help_active: false,
+    emergency_active: false,
+    alarm_silenced: false,
+    emergency_alert_id: null,
+    door_adapter: {
+      adapter_id: "experience-sim-door-1",
+      health_state: "HEALTHY",
+      connected: true,
+      door_state: "OPEN",
+      error_code: null,
+    },
+    current_stage: {
+      index: 2,
+      stage_key: "door_open",
+      title: "Front door opening detected",
+      what_happened: "Simulated door sensor emitted DOOR_OPENED.",
+      component: "SimulatorAdapter -> ArrivalController",
+      state_change: "IDLE -> ARRIVAL_CONFIRMATION",
+      why_decision: "Identity remains unverified until parent confirms.",
+      next_step: "Simulate child check-in.",
+      fsm_state: "ARRIVAL_CONFIRMATION",
+      arrival_status: "DOOR_OPEN_DETECTED",
+      timestamp_utc: "2026-12-14T09:00:00Z",
+    },
+    stage_history: [],
+    fsm_transitions: [],
+    audit_insights: [],
+    hardware_lab: {
+      simulated_only: true,
+      notice: "SIMULATED HARDWARE LAB",
+      aiphone: {
+        device_label: "SIMULATED · Aiphone JQ-1ME Intercom",
+        state: "IDLE",
+        intercom_isolated: true,
+        last_event_utc: null,
+      },
+      switchbot: {
+        device_label: "SIMULATED · SwitchBot Lock & Door Sensor",
+        adapter_id: "experience-sim-door-1",
+        lock_state: "LOCKED",
+        door_state: "CLOSED",
+        connected: true,
+        health_state: "HEALTHY",
+        last_error_code: null,
+        uses_door_adapter_port: true,
+      },
+      events: [],
+    },
+    recommended_next_action: {
+      action: "child_checkin",
+      label: "Simulate Child Check-In (Unverified)",
+    },
+  };
+
+  const expHtml = renderToStaticMarkup(
+    createElement(ExperienceCentreView, {
+      demoState,
+      architecture: {
+        modules: [
+          {
+            id: "door_adapter",
+            title: "Smart-Door Adapter Boundary",
+            layer: "Hardware & Input",
+            status: "Simulated (Hardware Deferred)",
+            beginner_summary: "Detects door open cleanly.",
+            technical_summary: "DoorAdapterPort isolates SwitchBot.",
+            why_exists: "Isolates unreliable hardware.",
+            interactions: "Emits DoorEvent.",
+            real_example: "trigger_door_open()",
+            safety_boundary: "Offline refuses events.",
+            source_files: ["backend/homeguard/adapters/door/ports.py"],
+          },
+        ],
+        verification_categories: [],
+        grounded_docs: ["README.md"],
+        physical_hardware_note: "Physical SwitchBot deferred.",
+      },
+      busy: false,
+      onRunDemoAction: () => {},
+      onOpenGuide: () => {},
+    }),
+  );
+  assert.match(expHtml, /HOMEGUARD Experience Centre/);
+  assert.match(expHtml, /isolated temporary SQLCipher sandbox/);
+  assert.match(expHtml, /Pause Demo/);
+  assert.match(expHtml, /Virtual Hardware Lab/);
+  assert.match(expHtml, /Restart Workflow/);
+  assert.match(expHtml, /Reset Sandbox DB/);
+  assert.match(expHtml, /How HOMEGUARD Works/);
+  assert.match(expHtml, /Learning Centre/);
+  assert.match(expHtml, /System Insights/);
+
+  const guideHtml = renderToStaticMarkup(
+    createElement(HomeguardGuideDrawer, {
+      activeTab: "experience",
+      open: true,
+      minimized: false,
+      presentationMode: true,
+      busy: false,
+      messages: [
+        {
+          id: "m1",
+          role: "assistant",
+          text: "Client Presentation Walkthrough grounded summary.",
+          meta: {
+            ai_generated_label: "HOMEGUARD Guide · Local Documentation-Grounded Assistant",
+            offline_fallback_used: true,
+            cloud_ai_used: false,
+            section: "experience",
+            skill_level: "beginner",
+            presentation_mode: true,
+            refused_for_safety: false,
+            answer: "Client Presentation Walkthrough grounded summary.",
+            grounded_sources: ["README.md", "docs/ARCHITECTURE.md"],
+            suggested_questions: ["What happens if the door adapter disconnects?"],
+            recommended_demo_action: {
+              action: "door_open",
+              label: "Simulate Front Door Opening",
+            },
+            presentation_chapters: [
+              {
+                chapter: "1. Purpose",
+                status: "Implemented",
+                summary: "Safe local guidance.",
+              },
+            ],
+            safety_boundary_note: "Explanatory guidance only.",
+          },
+        },
+      ],
+      onToggleOpen: () => {},
+      onToggleMinimized: () => {},
+      onClose: () => {},
+      onAsk: async () => {},
+      onRunGuidedDemoAction: () => {},
+      onTogglePresentationMode: () => {},
+    }),
+  );
+  assert.match(guideHtml, /HOMEGUARD Guide · Local Documentation-Grounded Assistant/);
+  assert.match(guideHtml, /Run in Isolated Demo/);
+  assert.match(guideHtml, /Presentation: ON/);
+  assert.match(guideHtml, /Sources: README\.md, docs\/ARCHITECTURE\.md/);
+
+  const privacyHtml = renderToStaticMarkup(
+    createElement(DataPrivacyCentre, {
+      authSession: {
+        account_id: "acc-1",
+        username: "parent",
+        role: "ADMIN_PARENT",
+        csrf_token: "csrf-1",
+        step_up_valid: true,
+        totp_enabled: false,
+        caregiver_accounts_enabled: false,
+      },
+      routines: [
+        {
+          id: "routine-demo-arrival",
+          child_id: "child-demo-1",
+          name: "After-School Routine",
+          window_start_local: "14:00",
+          window_end_local: "19:00",
+          cutoff_local: "20:30",
+          active: true,
+          steps: [],
+        },
+      ],
+      sessionsHistory: [
+        {
+          session_id: "sess-hist-1",
+          routine_id: "routine-demo-arrival",
+          routine_name: "After-School Routine",
+          arrival_status: "PARENT_CONFIRMED",
+          fsm_state: "IDLE",
+          started_at_utc: "2026-12-14T08:00:00Z",
+          ended_at_utc: "2026-12-14T08:15:00Z",
+          completed_step_count: 3,
+          session_event_count: 4,
+          protected_by_audit_history: true,
+        },
+      ],
+      privacyOverview: {
+        counts: {
+          active_routines: 1,
+          archived_routines: 0,
+          sessions_preserved: 1,
+          immutable_audit_events: 9,
+          active_accounts: 1,
+        },
+        zero_transcript_mode: true,
+        transcript_ttl_days: 0,
+        encryption: "SQLCipher AES-256 encrypted local database (0700 directory)",
+        demo_separation: "Experience Centre uses temporary sandbox.",
+        never_logged_or_retained: ["Raw child audio recordings"],
+        stored_categories: [
+          {
+            category: "Arrival & Routine State",
+            purpose: "Track step provenance",
+            deletable: "Sessions preserved",
+          },
+        ],
+      },
+      busy: false,
+    }),
+  );
+  assert.match(privacyHtml, /Zero-Transcript Mode Active/);
+  assert.match(privacyHtml, /Preserved \(Audit-linked\)/);
+  assert.match(privacyHtml, /Delete routine/);
+  assert.match(privacyHtml, /Review cleanup options/);
+
+  const clientCalls = [];
+  const parentClient = new HomeguardParentApiClient(
+    async (input, init) => {
+      clientCalls.push({
+        url: String(input),
+        method: init?.method ?? "GET",
+        csrf: new Headers(init?.headers).get("X-CSRF-Token"),
+      });
+      return new Response(JSON.stringify({ ok: true }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    },
+    "http://127.0.0.1:8443",
+  );
+  parentClient.setCsrfToken("csrf-exp");
+  await parentClient.getExperienceDemo();
+  await parentClient.runExperienceDemoAction("door_open");
+  await parentClient.askHomeguardGuide({
+    question: "How does this work?",
+    section: "experience",
+    skill_level: "beginner",
+  });
+  await parentClient.archiveRoutine("routine-custom");
+  await parentClient.deleteRoutine("routine-custom");
+  await parentClient.getPrivacyOverview();
+  assert.equal(clientCalls[1].method, "POST");
+  assert.equal(clientCalls[1].csrf, "csrf-exp");
+  assert.match(clientCalls[2].url, /\/api\/v1\/guide\/ask$/);
+  assert.match(clientCalls[3].url, /\/api\/v1\/routines\/routine-custom\/archive$/);
+  assert.equal(clientCalls[4].method, "DELETE");
+  assert.match(clientCalls[5].url, /\/api\/v1\/privacy\/overview$/);
 });

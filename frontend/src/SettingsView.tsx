@@ -1,4 +1,5 @@
 import { useMemo, useState } from "react";
+import { DataPrivacyCentre } from "./DataPrivacyCentre.tsx";
 import { describeDoorHealth, describeMicState, formatLocalTime } from "./formatters.ts";
 import { buildQrSvgPath, encodeQrMatrix } from "./qrCode.ts";
 import type {
@@ -6,8 +7,11 @@ import type {
   ActiveParentSnapshot,
   ParentAuthSession,
   PendingTotpSetup,
+  PrivacyOverviewResponse,
   ReadinessResponse,
   Role,
+  RoutineDefinition,
+  SessionHistoryItem,
 } from "./types.ts";
 
 export interface SettingsViewProps {
@@ -15,6 +19,9 @@ export interface SettingsViewProps {
   snapshot: ActiveParentSnapshot | null;
   readiness: ReadinessResponse | null;
   accounts: AccountSummary[];
+  routines?: RoutineDefinition[];
+  sessionsHistory?: SessionHistoryItem[];
+  privacyOverview?: PrivacyOverviewResponse | null;
   provisionedUri?: string | null;
   pendingTotp?: PendingTotpSetup | null;
   lastBackupResult: { backup_id: string; scrubbed_rows: number } | null;
@@ -34,6 +41,17 @@ export interface SettingsViewProps {
     enableTotp: boolean,
   ) => Promise<boolean> | void;
   onRemoveAccount?: (accountId: string, username: string) => Promise<boolean> | void;
+  onCreateRoutine?: (payload: { routine_id: string; name: string }) => void;
+  onArchiveRoutine?: (routineId: string) => void;
+  onUnarchiveRoutine?: (routineId: string) => void;
+  onDeleteRoutine?: (routineId: string) => void;
+  onHouseholdCleanup?: (payload: {
+    confirm_phrase: string;
+    deactivate_caregivers: boolean;
+    archive_unused_routines: boolean;
+    scrub_expired_transcripts: boolean;
+  }) => Promise<boolean | void> | void;
+  onNavigateTab?: (tab: "routine" | "activity" | "experience") => void;
   onLogout: () => void;
 }
 
@@ -118,6 +136,9 @@ export function SettingsView({
   snapshot,
   readiness,
   accounts,
+  routines = [],
+  sessionsHistory = [],
+  privacyOverview = null,
   pendingTotp = null,
   lastBackupResult,
   busy,
@@ -131,6 +152,12 @@ export function SettingsView({
   onDisableTotp,
   onCreateAccount,
   onRemoveAccount,
+  onCreateRoutine,
+  onArchiveRoutine,
+  onUnarchiveRoutine,
+  onDeleteRoutine,
+  onHouseholdCleanup,
+  onNavigateTab,
   onLogout,
 }: SettingsViewProps) {
   const [stepUpPassword, setStepUpPassword] = useState("");
@@ -634,7 +661,10 @@ export function SettingsView({
 
           <dl className="hg-kv">
             <dt>Door sensor</dt>
-            <dd>{describeDoorHealth(snapshot?.door_adapter_health)}</dd>
+            <dd>
+              {describeDoorHealth(snapshot?.door_adapter_health)}
+              {readiness?.checks.door_adapter === "disabled" ? " (hardware API pending)" : ""}
+            </dd>
             <dt>Encrypted storage</dt>
             <dd>{snapshot?.storage_unavailable ? "Degraded — recovery needed" : "SQLCipher healthy"}</dd>
             <dt>LAN exposure</dt>
@@ -835,6 +865,20 @@ export function SettingsView({
           }}
         />
       ) : null}
+
+      <DataPrivacyCentre
+        authSession={authSession}
+        routines={routines}
+        sessionsHistory={sessionsHistory}
+        privacyOverview={privacyOverview}
+        busy={busy}
+        onCreateRoutine={onCreateRoutine}
+        onArchiveRoutine={onArchiveRoutine}
+        onUnarchiveRoutine={onUnarchiveRoutine}
+        onDeleteRoutine={onDeleteRoutine}
+        onHouseholdCleanup={onHouseholdCleanup}
+        onNavigateTab={onNavigateTab}
+      />
     </div>
   );
 }

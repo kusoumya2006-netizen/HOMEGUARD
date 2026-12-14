@@ -31,9 +31,11 @@ For a persistent local development data directory:
 
 ```bash
 mkdir -p local_dev_data
+chmod 700 local_dev_data
 HOMEGUARD_APP__ENVIRONMENT=development \
 HOMEGUARD_PERSISTENCE__DATA_DIR="$PWD/local_dev_data" \
-uv run python -m homeguard.app
+HOMEGUARD_DEV_DB_KEY_PLACEHOLDER=dev-local-sqlcipher-key-not-for-prod \
+uv run --offline python -m homeguard.app
 ```
 
 The default development bind address is loopback and the default port is 8443. Keep this terminal running.
@@ -56,7 +58,8 @@ The repository includes `scripts/init_parent_account.py` for development account
 ```bash
 HOMEGUARD_APP__ENVIRONMENT=development \
 HOMEGUARD_PERSISTENCE__DATA_DIR="$PWD/local_dev_data" \
-uv run python scripts/init_parent_account.py --help
+HOMEGUARD_DEV_DB_KEY_PLACEHOLDER=dev-local-sqlcipher-key-not-for-prod \
+uv run --offline python scripts/init_parent_account.py --help
 ```
 
 Use a unique strong password. Do not put credentials in shell history shared with others, screenshots, issue reports or documentation.
@@ -75,13 +78,14 @@ Do not copy development defaults into an appliance deployment without reviewing 
 From repository root:
 
 ```bash
-uv run ruff check .
-uv run mypy backend tests scripts
-uv run pytest
+uv run --offline ruff check .
+uv run --offline mypy backend tests scripts speech_worker
+uv run --offline pytest -v
+uv run --offline python scripts/run_dev_scenarios.py --json
 npm --prefix frontend test
 npm --prefix frontend run build
-uv run python scripts/check_sqlcipher.py
-uv run python scripts/verify_offline_cache.py
+uv run --offline python scripts/check_sqlcipher.py
+uv run --offline python scripts/verify_offline_cache.py
 ```
 
 The egress-isolation script is an environment check/reference helper, not a substitute for a reviewed host firewall policy:

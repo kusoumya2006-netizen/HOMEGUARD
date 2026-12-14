@@ -6,6 +6,7 @@ import importlib
 import logging
 import os
 import threading
+import weakref
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass
@@ -52,6 +53,17 @@ class SqlCipherConnection(Protocol):
     def commit(self) -> None: ...
     def rollback(self) -> None: ...
     def close(self) -> None: ...
+    def backup(
+        self,
+        target: Any,
+        *,
+        pages: int = ...,
+        progress: Callable[[int, int, int], Any] | None = ...,
+        name: str = ...,
+        sleep: float = ...,
+    ) -> None: ...
+    def __enter__(self) -> Any: ...
+    def __exit__(self, exc_type: Any, exc_val: Any, exc_tb: Any) -> Any: ...
 
 
 class _SqlCipherModule(Protocol):
@@ -92,6 +104,156 @@ class StorageHealthProbe:
     recovery_ready: bool = False
 
 
+_SQLCIPHER_VFS_LOCK = threading.RLock()
+_DEFAULT_VFS_LOCK_TIMEOUT_SEC = 10.0
+
+
+@contextmanager
+def _acquire_vfs_lock(
+    operation: str,
+    *,
+    timeout_sec: float = _DEFAULT_VFS_LOCK_TIMEOUT_SEC,
+) -> Iterator[None]:
+    """Serialize SQLite VFS open/close/checkpoint operations to prevent os_unix mutex deadlocks."""
+    acquired = _SQLCIPHER_VFS_LOCK.acquire(timeout=timeout_sec)
+    if not acquired:
+        raise BackupBusyError(
+            f"Timed out after {timeout_sec:.2f}s waiting for SQLCipher VFS lock during {operation}."
+        )
+    try:
+        yield
+    finally:
+        _SQLCIPHER_VFS_LOCK.release()
+
+
+class _ManagedSqlCipherConnection:
+    """Thread-owned SQLCipher connection wrapper guaranteeing bounded TX, cursor & close cleanup."""
+
+    def __init__(self, raw_conn: Any, *, check_same_thread: bool) -> None:
+        self._conn = raw_conn
+        self._check_same_thread = check_same_thread
+        self._owner_thread_id = threading.get_ident()
+        self._closed = False
+        self._cursors: weakref.WeakSet[Any] = weakref.WeakSet()
+
+    def _unwrap(self) -> Any:
+        return self._conn
+
+    def _assert_usable(self, operation: str) -> None:
+        if self._closed:
+            raise PersistenceError(
+                f"SQLCipher connection is already closed ({operation}).",
+                error_code="DB_CONNECTION_CLOSED",
+            )
+        if self._check_same_thread and threading.get_ident() != self._owner_thread_id:
+            raise PersistenceError(
+                f"SQLCipher connection used from non-owner thread ({operation}).",
+                error_code="DB_THREAD_AFFINITY_VIOLATION",
+            )
+
+    @property
+    def in_transaction(self) -> bool:
+        if self._closed:
+            return False
+        if self._check_same_thread and threading.get_ident() != self._owner_thread_id:
+            return False
+        return bool(self._conn.in_transaction)
+
+    def execute(self, sql: str, parameters: Any = None, /) -> SqlCipherCursor:
+        self._assert_usable("execute")
+        sql_lower = sql.lower()
+        needs_vfs_lock = "wal_checkpoint" in sql_lower or "journal_mode" in sql_lower
+        if needs_vfs_lock:
+            with _acquire_vfs_lock("pragma_vfs"):
+                cur = (
+                    self._conn.execute(sql)
+                    if parameters is None
+                    else self._conn.execute(sql, parameters)
+                )
+        else:
+            cur = (
+                self._conn.execute(sql)
+                if parameters is None
+                else self._conn.execute(sql, parameters)
+            )
+        with suppress(TypeError):
+            self._cursors.add(cur)
+        return cast(SqlCipherCursor, cur)
+
+    def executemany(self, sql: str, seq_of_parameters: Any, /) -> SqlCipherCursor:
+        self._assert_usable("executemany")
+        cur = self._conn.executemany(sql, seq_of_parameters)
+        with suppress(TypeError):
+            self._cursors.add(cur)
+        return cast(SqlCipherCursor, cur)
+
+    def commit(self) -> None:
+        self._assert_usable("commit")
+        self._conn.commit()
+
+    def rollback(self) -> None:
+        self._assert_usable("rollback")
+        self._conn.rollback()
+
+    def set_authorizer(self, authorizer_callback: Any) -> Any:
+        self._assert_usable("set_authorizer")
+        return self._conn.set_authorizer(authorizer_callback)
+
+    def backup(
+        self,
+        target: Any,
+        *,
+        pages: int = -1,
+        progress: Callable[[int, int, int], Any] | None = None,
+        name: str = "main",
+        sleep: float = 0.25,
+    ) -> None:
+        self._assert_usable("backup")
+        raw_target = target._unwrap() if isinstance(target, _ManagedSqlCipherConnection) else target
+        with _acquire_vfs_lock("backup"):
+            self._conn.backup(raw_target, pages=pages, progress=progress, name=name, sleep=sleep)
+
+    def close(self) -> None:
+        if self._closed:
+            return
+        if self._check_same_thread and threading.get_ident() != self._owner_thread_id:
+            raise PersistenceError(
+                "SQLCipher connection cannot be closed from non-owner thread.",
+                error_code="DB_THREAD_AFFINITY_VIOLATION",
+            )
+        with _acquire_vfs_lock("close"):
+            try:
+                for cur in list(self._cursors):
+                    close_cur = getattr(cur, "close", None)
+                    if callable(close_cur):
+                        with suppress(Exception):
+                            close_cur()
+                self._cursors.clear()
+                with suppress(Exception):
+                    if self._conn.in_transaction:
+                        self._conn.rollback()
+                self._conn.close()
+            finally:
+                self._closed = True
+
+    def __enter__(self) -> _ManagedSqlCipherConnection:
+        self._assert_usable("enter")
+        return self
+
+    def __exit__(
+        self,
+        exc_type: type[BaseException] | None,
+        _exc_val: BaseException | None,
+        _exc_tb: Any,
+    ) -> None:
+        if not self._closed:
+            if exc_type is not None:
+                with suppress(Exception):
+                    if self._conn.in_transaction:
+                        self._conn.rollback()
+            self.close()
+
+
 class PrimaryWriterCoordinator:
     """In-process lock coordinating primary DB writes, WAL checkpoints, and exports."""
 
@@ -122,12 +284,13 @@ def load_sqlcipher_module() -> _SqlCipherModule:
             continue
         typed_mod = cast(_SqlCipherModule, mod)
         try:
-            probe_conn = typed_mod.connect(":memory:", isolation_level=None)
-            try:
-                row = probe_conn.execute("PRAGMA cipher_version;").fetchone()
-                cipher_ver = str(row[0]).strip() if row and row[0] else ""
-            finally:
-                probe_conn.close()
+            with _acquire_vfs_lock("probe"):
+                probe_conn = typed_mod.connect(":memory:", isolation_level=None)
+                try:
+                    row = probe_conn.execute("PRAGMA cipher_version;").fetchone()
+                    cipher_ver = str(row[0]).strip() if row and row[0] else ""
+                finally:
+                    probe_conn.close()
         except Exception as exc:
             last_exc = exc
             continue
@@ -191,7 +354,7 @@ def open_encrypted_connection(
     create_incremental_vacuum: bool = True,
     enable_wal: bool = True,
     busy_timeout_ms: int = 5000,
-    check_same_thread: bool = False,
+    check_same_thread: bool = True,
 ) -> SqlCipherConnection:
     """Open an encrypted SQLCipher connection using explicit transaction management."""
     mod = load_sqlcipher_module()
@@ -199,70 +362,76 @@ def open_encrypted_connection(
     key_literal = format_raw_hex_key(key_bytes)
     logger = logging.getLogger("homeguard")
 
-    if readonly:
-        uri = f"{db_path.resolve().as_uri()}?mode=ro"
-        conn = mod.connect(
-            uri,
-            isolation_level=None,
-            uri=True,
-            check_same_thread=check_same_thread,
-        )
-    else:
-        conn = mod.connect(
-            str(db_path),
-            isolation_level=None,
-            check_same_thread=check_same_thread,
-        )
-
-    try:
-        conn.execute(f"PRAGMA key = \"{key_literal}\";")
-        _get_cipher_version(conn)
-        conn.execute(f"PRAGMA busy_timeout = {int(busy_timeout_ms)};")
-        conn.execute("PRAGMA foreign_keys = ON;")
-
+    with _acquire_vfs_lock("open"):
         if readonly:
-            conn.execute("PRAGMA query_only = ON;")
-            conn.execute("SELECT count(*) FROM sqlite_master;").fetchone()
-            return conn
-
-        if create_incremental_vacuum:
-            conn.execute("PRAGMA auto_vacuum = INCREMENTAL;")
-
-        page_count_row = conn.execute("PRAGMA page_count;").fetchone()
-        page_count = int(page_count_row[0]) if page_count_row else 0
-        av_row = conn.execute("PRAGMA auto_vacuum;").fetchone()
-        auto_vacuum_mode = int(av_row[0]) if av_row else -1
-        if page_count > 0 and auto_vacuum_mode != 2:
-            log_diagnostic(
-                logger,
-                logging.WARNING,
-                "db_initialized",
-                fields={
-                    "outcome": "degraded",
-                    "error_code": "AUTO_VACUUM_NOT_INCREMENTAL",
-                },
+            uri = f"{db_path.resolve().as_uri()}?mode=ro"
+            conn = mod.connect(
+                uri,
+                isolation_level=None,
+                uri=True,
+                check_same_thread=check_same_thread,
+            )
+        else:
+            conn = mod.connect(
+                str(db_path),
+                isolation_level=None,
+                check_same_thread=check_same_thread,
             )
 
-        conn.execute("PRAGMA temp_store = MEMORY;")
-        conn.execute("PRAGMA synchronous = FULL;")
-        if enable_wal:
-            conn.execute("PRAGMA journal_mode = WAL;")
-            conn.execute("PRAGMA wal_autocheckpoint = 1000;")
-        else:
-            conn.execute("PRAGMA journal_mode = DELETE;")
+        try:
+            conn.execute(f"PRAGMA key = \"{key_literal}\";")
+            _get_cipher_version(conn)
+            conn.execute(f"PRAGMA busy_timeout = {int(busy_timeout_ms)};")
+            conn.execute("PRAGMA foreign_keys = ON;")
 
-        # Force immediate encrypted key verification against sqlite_master.
-        conn.execute("SELECT count(*) FROM sqlite_master;").fetchone()
-        return conn
-    except Exception as exc:
-        with suppress(Exception):
-            conn.close()
-        if isinstance(exc, PersistenceError):
-            raise
-        raise PersistenceError(
-            f"Failed to open encrypted SQLCipher database '{db_path}': {exc}",
-            error_code="DB_OPEN_FAILED",
-        ) from exc
+            if readonly:
+                conn.execute("PRAGMA query_only = ON;")
+                conn.execute("SELECT count(*) FROM sqlite_master;").fetchone()
+                return _ManagedSqlCipherConnection(conn, check_same_thread=check_same_thread)
+
+            if create_incremental_vacuum:
+                conn.execute("PRAGMA auto_vacuum = INCREMENTAL;")
+
+            page_count_row = conn.execute("PRAGMA page_count;").fetchone()
+            page_count = int(page_count_row[0]) if page_count_row else 0
+            av_row = conn.execute("PRAGMA auto_vacuum;").fetchone()
+            auto_vacuum_mode = int(av_row[0]) if av_row else -1
+            if page_count > 0 and auto_vacuum_mode != 2:
+                log_diagnostic(
+                    logger,
+                    logging.WARNING,
+                    "db_initialized",
+                    fields={
+                        "outcome": "degraded",
+                        "error_code": "AUTO_VACUUM_NOT_INCREMENTAL",
+                    },
+                )
+
+            conn.execute("PRAGMA temp_store = MEMORY;")
+            conn.execute("PRAGMA synchronous = FULL;")
+            if enable_wal:
+                conn.execute("PRAGMA journal_mode = WAL;")
+                conn.execute("PRAGMA wal_autocheckpoint = 1000;")
+            else:
+                conn.execute("PRAGMA journal_mode = DELETE;")
+
+            # Force immediate encrypted key verification against sqlite_master.
+            conn.execute("SELECT count(*) FROM sqlite_master;").fetchone()
+            return _ManagedSqlCipherConnection(conn, check_same_thread=check_same_thread)
+        except Exception as exc:
+            with suppress(Exception):
+                conn.close()
+            if isinstance(exc, PersistenceError):
+                raise
+            msg = str(exc).lower()
+            if "locked" in msg or "busy" in msg:
+                raise BackupBusyError(
+                    f"Encrypted SQLCipher database '{db_path}' is locked during open: {exc}"
+                ) from exc
+            raise PersistenceError(
+                f"Failed to open encrypted SQLCipher database '{db_path}': {exc}",
+                error_code="DB_OPEN_FAILED",
+            ) from exc
 
 
 def run_wal_checkpoint(
@@ -271,7 +440,19 @@ def run_wal_checkpoint(
     mode: Literal["PASSIVE", "FULL", "RESTART", "TRUNCATE"] = "TRUNCATE",
 ) -> WalCheckpointResult:
     """Execute SQLite WAL checkpoint and return structured frame counts."""
-    row = conn.execute(f"PRAGMA main.wal_checkpoint({mode});").fetchone()
+    try:
+        with _acquire_vfs_lock("wal_checkpoint"):
+            row = conn.execute(f"PRAGMA main.wal_checkpoint({mode});").fetchone()
+    except PersistenceError:
+        raise
+    except Exception as exc:
+        msg = str(exc).lower()
+        if "locked" in msg or "busy" in msg:
+            raise BackupBusyError(f"WAL checkpoint failed due to lock contention: {exc}") from exc
+        raise PersistenceError(
+            f"PRAGMA wal_checkpoint failed: {exc}",
+            error_code="WAL_CHECKPOINT_FAILED",
+        ) from exc
     if row is None or len(row) < 3:
         raise PersistenceError(
             "PRAGMA wal_checkpoint returned invalid tuple.",

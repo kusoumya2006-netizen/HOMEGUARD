@@ -37,6 +37,7 @@ Prefix: `/api/v1`
 
 | Method | Path | Purpose |
 |---|---|---|
+| GET | `/sessions` | Read-only completed & active session history (protected by audit evidence) |
 | GET | `/sessions/active` | Active session snapshot |
 | POST | `/sessions/{session_id}/confirm-arrival` | Parent confirms arrival |
 | POST | `/sessions/{session_id}/steps/{step_id}/override` | Parent step verification/override |
@@ -44,11 +45,30 @@ Prefix: `/api/v1`
 | POST | `/sessions/{session_id}/resume` | Resume routine session |
 | POST | `/alerts/{alert_id}/ack-emergency` | Acknowledge emergency alert |
 | POST | `/alerts/{alert_id}/clear-emergency` | Clear emergency under authorization rules |
-| GET | `/routines` | Read routines |
+| GET | `/routines` | Read routines and ordered steps |
+| POST | `/routines` | Create new household routine (`ADMIN_PARENT`) |
+| POST | `/routines/{routine_id}/archive` | Archive routine (blocks last active / open session) |
+| POST | `/routines/{routine_id}/unarchive` | Restore archived routine |
+| DELETE | `/routines/{routine_id}` | Safeguarded delete (`409` if referenced by session history) |
 | POST | `/routines/{routine_id}/steps` | Create/update routine step |
-| POST | `/backups/export` | Export backup |
-| GET | `/audit-logs` | Read audit history |
+| DELETE | `/routines/{routine_id}/steps/{step_id}` | Safeguarded delete step (`409` if referenced by session history) |
+| POST | `/routines/{routine_id}/steps/reorder` | Atomically reorder routine steps |
+| POST | `/backups/export` | Export encrypted backup |
+| GET | `/audit-logs` | Read immutable audit history |
 | POST | `/recovery/authorize` | Authorize operational recovery |
+| GET | `/privacy/overview` | Data & Privacy Centre disclosures and non-sensitive counts |
+| POST | `/privacy/household-cleanup` | Step-up guarded household cleanup (`CONFIRM HOUSEHOLD CLEANUP`, preserves audit/session history) |
+
+## Experience Centre & HOMEGUARD Guide
+
+Prefix: `/api/v1` (authenticated parent/caregiver session; isolated ephemeral sandbox DB)
+
+| Method | Path | Purpose |
+|---|---|---|
+| GET | `/experience/demo` | Read isolated ephemeral Experience demo state & System Insights |
+| POST | `/experience/demo/action` | Run isolated workflow, pause/resume/restart/reset, or Virtual Hardware Lab (`aiphone_*` / `switchbot_*`) `SIMULATED` actions |
+| GET | `/experience/architecture` | Read interactive Architecture & Learning Centre modules |
+| POST | `/guide/ask` | Query local documentation-grounded HOMEGUARD Guide (with Presentation Mode & safety bounds) |
 
 ## Event stream
 
@@ -83,6 +103,8 @@ These routes are intended for development and test use. The router is only mount
 | POST | `/safety/emergency` | Trigger simulated emergency |
 | POST | `/safety/emergency/acknowledge` | Acknowledge simulated emergency |
 | GET | `/safety/state` | Read simulator safety state |
+| GET | `/voice/prompt` | Get verbal task question prompt for current step |
+| POST | `/voice/turn` | Inject simulated child voice turn (RAM-only pipeline) |
 
 ## Discovering schemas
 
@@ -90,6 +112,7 @@ The source of truth for each operation is the corresponding route module:
 
 - `backend/homeguard/api/auth.py`
 - `backend/homeguard/api/parent.py`
+- `backend/homeguard/api/experience.py`
 - `backend/homeguard/api/dev_simulator.py`
 - `backend/homeguard/api/events.py`
 - `backend/homeguard/api/health.py`

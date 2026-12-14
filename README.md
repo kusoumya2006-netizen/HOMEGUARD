@@ -143,35 +143,27 @@ A clear distinction between software implementation and physical integration mat
 
 | Area | Current repository status |
 |:--|:--|
-| Parent dashboard and views | Implemented in frontend |
+| Parent dashboard and views | Implemented in frontend (`Home`, `Daily Routine`, `Safety`, `Activity`, `Experience Centre`, `Settings & Data Privacy Centre`) |
+| Experience Centre & HOMEGUARD Guide | Implemented & verified in software (ephemeral isolated SQLCipher demo sandbox, Virtual Hardware Lab for Aiphone JQ-1ME & SwitchBot, architecture explorer, Beginner/Technical learning mode, local doc-grounded AI Guide + Client Presentation Mode) |
 | FastAPI routes and session orchestration | Implemented in software |
-| Routine runner and verification provenance | Implemented in software |
+| Routine runner, full CRUD, archive & verification provenance | Implemented and verified in software (`create`, `edit`, `reorder`, `archive`/`restore`, historical-safe `delete`) |
+| Data & Privacy Centre | Implemented and verified (`GET /api/v1/sessions`, `/api/v1/privacy/overview`, step-up household governance preserving immutable `AUDIT_LOGS`) |
 | SQLCipher persistence and recovery components | Implemented in software |
-| Parent authentication, TOTP and access controls | Implemented in code; end-to-end UI flows need browser regression verification |
-| Door and button behavior | Simulated |
-| Speech input/output in app composition | Simulated |
-| Production local ASR/TTS/LLM deployment | Not verified as a complete running pipeline |
-| SwitchBot integration | Planned; no live adapter/device test verified |
+| Parent authentication, TOTP and access controls | Implemented and verified in software & live browser (`Argon2id`, two-phase QR TOTP, household RBAC, step-up clearance) |
+| Door and button behavior | Simulated by default (`SimulatorAdapter`); deferred client abstraction ready (`DeferredClientDoorAdapter`) |
+| Speech input/output in app composition | Simulated by default (`SimulatedSTTProvider`); opt-in macOS native stdio STT bridge implemented (`native/macos_speech/` + `MacOSNativeSTTProvider`) |
+| Native macOS TTS / continuous wake-word audio | Simulated (`SimulatedTTSProvider`, `SimulatedAudioDeviceDriver`) |
+| Deferred vendor hardware client integration | API-ready abstraction (`backend/homeguard/adapters/door/deferred_client/`); pending client API spec and hardware |
 | Off-site notifications | Outside the v1 scope |
 | Safety certification | Not certified |
 
-## 🎙 Native macOS speech feasibility check
+## 🎙 Native macOS on-device speech adapter (experimental)
 
-A separate development-only experiment was run on an Apple Silicon MacBook Air to evaluate whether macOS Speech can provide an on-device transcription path before selecting or packaging a production STT engine. This experiment is **not wired into the HOMEGUARD application** and does not change the simulated speech providers used by the app.
+An experimental, local-only macOS Speech integration lives in `native/macos_speech/` (`HomeguardSpeechCore`, `homeguard-macos-speech`) paired with `MacOSNativeSTTProvider` (`backend/homeguard/adapters/speech/macos_native.py`) behind `STTProvider`:
 
-| Check | Observed result |
-|:--|:--|
-| macOS environment | macOS 27.2.1 · Apple Silicon (`arm64`) |
-| Swift toolchain | Swift 6.4.2 |
-| Speech permission | Authorized |
-| Microphone capture | Engine started; a separate capture check recorded 44.1 kHz mono input (127,890 samples) |
-| Speech recognizer | `en-US` recognizer available; on-device recognition reported as supported |
-| On-device transcription attempts | Two live attempts timed out without partial or final transcription text |
-| Audio retention | Diagnostic capture was not retained as an audio file |
-
-**Result:** microphone permission, capture startup and advertised on-device recognition support were confirmed, but successful transcription was **not**. The Speech framework callback path remains unresolved, so this is a feasibility investigation—not a working STT integration or evidence of reliable speech recognition.
-
-**Next validation gate:** inspect captured audio levels and buffer delivery, then repeat a controlled transcription test and verify that partial/final callbacks arrive. Keep diagnostic audio and transcripts out of logs and avoid retaining child speech. Do not replace the simulator or claim production voice support until the complete local pipeline is demonstrated and privacy behavior is tested.
+- **Verified baseline (Apple Silicon, macOS 27.2.1, Swift 6.4.2):** On-device `SFSpeechRecognizer(en-US)` (`requiresOnDeviceRecognition = true`), `AVAudioEngine` capture (`44.1 kHz` mono `Float32`), in-memory `16 kHz PCM16 mono` conversion, and Python → `homeguard-macos-speech` stdio JSON IPC (`health_check=True`, empty/silence handling) are implemented and unit-tested (`swift test` + `pytest`).
+- **Privacy & defaults:** Audio and transcripts never touch disk or logs, temporary buffers are zeroized, and `adapters.speech_provider` stays `"simulator"` by default in development, tests, and unconfigured deployments.
+- **Unresolved deployment gates:** Unbundled CLI execution does not carry `.app` bundle `Info.plist` TCC entitlements, TTS/continuous mic capture remain simulated, and real child speech acoustics are not yet validated.
 
 ## ⚙ Built with
 
@@ -179,7 +171,23 @@ A separate development-only experiment was run on an Apple Silicon MacBook Air t
 |:--|:--|:--|
 | React 19 | Python 3.12+ | Deterministic state machines |
 | TypeScript · Vite | FastAPI · Pydantic | SQLCipher |
-| CSS · Lucide | SQLCipher repositories | Argon2 · TOTP · CSRF |
+| CSS · Inline SVG icons | SQLCipher repositories | Argon2 · TOTP · CSRF |
+
+## 🧱 Major modules
+
+| Module / Directory | Responsibility |
+|:--|:--|
+| `backend/homeguard/api/` | FastAPI routers (`auth`, `parent`, `experience`, `events` SSE, `health`, `dev_simulator`) |
+| `backend/homeguard/experience/` | Isolated ephemeral `ExperienceDemoManager` & local doc-grounded `HomeguardGuideService` |
+| `backend/homeguard/orchestrator/` | `ArrivalController` (15-state FSM) and `OperationalRecoveryCoordinator` (3-gate storage recovery) |
+| `backend/homeguard/tasks/` | Sequential routine `TaskRunner`, durable `ReminderScheduler`, verification invariants, deterministic voice handler |
+| `backend/homeguard/safety/` | `SafetyCoordinator` emergency fast path, acoustic/phrase signals, alarm ack vs. step-up clearance |
+| `backend/homeguard/security/` | Argon2id password hashing, two-phase TOTP, sessions, CSRF, fail-closed 8-domain RBAC |
+| `backend/homeguard/persistence/` | SQLCipher connection, `PrimaryWriterCoordinator`, migrations `v1..v5`, repositories, backup/restore, `0700` fs checks |
+| `backend/homeguard/adapters/` | `DoorAdapterPort` (`SimulatorAdapter`, `deferred_client/`), `STTProvider`/`TTSProvider` (`Simulated*`, `MacOSNativeSTTProvider`) |
+| `speech_worker/` & `native/macos_speech/` | Local RAM audio worker and experimental macOS Swift `SFSpeechRecognizer` CLI bridge |
+| `frontend/src/` | React 19 + TypeScript + Vite Dashboard (`Home`, `Daily Routine`, `Safety`, `Activity`, `Experience Centre`, `Settings` + Data & Privacy Centre, `HomeguardGuideDrawer`, `Diagnostics`) |
+| `scripts/` | Development initialization (`init_parent_account.py`), 9-scenario runner (`run_dev_scenarios.py`), and local SQLCipher/offline checks |
 | Responsive dashboard | pytest · Ruff · mypy | Adapter interfaces · SSE |
 
 ## 🚀 Get started
@@ -198,63 +206,85 @@ git clone https://github.com/kusoumya2006-netizen/HOMEGUARD.git
 cd HOMEGUARD
 ```
 
-### 2. Install backend dependencies
+### 2. Install dependencies & configure environment
 
 ```bash
 uv sync --locked
+npm --prefix frontend ci
 ```
 
-### 3. Start the backend
+Copy `.env.example` or export environment variables (see `config/homeguard.example.yaml` for baseline YAML options):
+- `HOMEGUARD_APP__ENVIRONMENT=development` (`development`, `test`, or `local_appliance`)
+- `HOMEGUARD_PERSISTENCE__DATA_DIR="$PWD/local_dev_data"`
+- `HOMEGUARD_DEV_DB_KEY_PLACEHOLDER=<dev-local-key>` (development placeholder; OS keystore integration required for appliance production)
 
-For a persistent local development data directory:
+### 3. Set up the SQLCipher database & parent account
+
+Create the persistent directory with strict owner-only permissions (`0700` is enforced by `fs_security.py`):
 
 ```bash
 mkdir -p local_dev_data
-HOMEGUARD_APP__ENVIRONMENT=development \
-HOMEGUARD_PERSISTENCE__DATA_DIR="$PWD/local_dev_data" \
-uv run python -m homeguard.app
+chmod 700 local_dev_data
 ```
 
-The development API uses a loopback bind by default. Keep this terminal open.
+Initialize the `ADMIN_PARENT` account (`parent`) before first sign-in (run `--help` to see all options):
 
-### 4. Start the frontend
+```bash
+HOMEGUARD_APP__ENVIRONMENT=development \
+HOMEGUARD_PERSISTENCE__DATA_DIR="$PWD/local_dev_data" \
+HOMEGUARD_DEV_DB_KEY_PLACEHOLDER=dev-local-sqlcipher-key-not-for-prod \
+uv run --offline python scripts/init_parent_account.py \
+  --data-dir "$PWD/local_dev_data" \
+  --username parent
+```
+
+Use a strong local password. Keep credentials, database files, backup archives and key material out of Git.
+
+### 4. Start the backend
+
+```bash
+HOMEGUARD_APP__ENVIRONMENT=development \
+HOMEGUARD_PERSISTENCE__DATA_DIR="$PWD/local_dev_data" \
+HOMEGUARD_DEV_DB_KEY_PLACEHOLDER=dev-local-sqlcipher-key-not-for-prod \
+uv run --offline python -m homeguard.app
+```
+
+The API binds strictly to loopback (`127.0.0.1:8443`) by default and runs forward migrations automatically on startup (`GET http://127.0.0.1:8443/readyz`). Keep this terminal open.
+
+### 5. Start the frontend
 
 Open a second terminal:
 
 ```bash
-cd HOMEGUARD/frontend
-npm ci
-npm run dev
+npm --prefix frontend run dev
 ```
 
-Open the local URL printed by Vite (the current development setup is expected at `http://127.0.0.1:5173`).
+Open the local URL printed by Vite (`http://127.0.0.1:5173`), which proxies `/api`, `/dev`, `/healthz`, and `/readyz` to `127.0.0.1:8443`.
 
-### 5. Initialize a development parent account
+### 6. Simulator demonstration
 
-Use the helper's help output to review the supported development account actions:
-
-```bash
-cd HOMEGUARD
-HOMEGUARD_APP__ENVIRONMENT=development \
-HOMEGUARD_PERSISTENCE__DATA_DIR="$PWD/local_dev_data" \
-uv run python scripts/init_parent_account.py --help
-```
-
-Use a strong local password. Keep credentials, database files, backup archives and key material out of Git.
+With both servers running in `DEVELOPMENT` mode, sign in at `http://127.0.0.1:5173` and use the isolated **Development Diagnostics — Simulator Only** view to simulate front-door openings, child check-in, routine voice turns, and emergency fast-path alerts while watching SSE updates, audit logs, and restart persistence on the parent views. See the full 12-step walkthrough in [Client demonstration guide](docs/CLIENT_DEMO_GUIDE.md).
 
 ## 🧪 Quality checks
 
 Run from the repository root:
 
 ```bash
-uv run ruff check .
-uv run mypy backend tests scripts
-uv run pytest
+uv run --offline ruff check .
+uv run --offline mypy backend tests scripts speech_worker
+uv run --offline pytest -v
+uv run --offline python scripts/run_dev_scenarios.py --json
 npm --prefix frontend test
 npm --prefix frontend run build
 ```
 
-These are reproducible check commands, not a claim that a fresh test run was performed while preparing this README. See [Testing](docs/TESTING.md) for the test layout and verification gaps.
+On Apple Silicon macOS (with Swift 6+), run the native speech unit tests:
+
+```bash
+cd native/macos_speech && swift test
+```
+
+See [Testing](docs/TESTING.md) and [Project release status](docs/PROJECT_RELEASE_STATUS.md) for verified test suites and coverage scope.
 
 ## 🔐 Privacy & safety boundaries
 
@@ -270,6 +300,15 @@ These are reproducible check commands, not a claim that a fresh test run was per
 
 | Guide | Description |
 |:--|:--|
+| [Technical handover](docs/TECHNICAL_HANDOVER.md) | Complete architecture diagram, database schema, FSM, auth, and recovery guide |
+| [Client demonstration guide](docs/CLIENT_DEMO_GUIDE.md) | Reproducible 12-step client demonstration sequence (simulator vs. hardware) |
+| [Client API requirements](docs/CLIENT_API_REQUIREMENTS.md) | Pending client hardware/API specs and `DoorAdapterPort` integration path |
+| [Project release status](docs/PROJECT_RELEASE_STATUS.md) | Evidence-backed freeze status across software, simulator, hardware, and safety gates |
+| [Final verification report](docs/FINAL_VERIFICATION_REPORT.md) | Final stabilization results, module classification, and SwitchBot readiness |
+| [Final acceptance report](docs/FINAL_ACCEPTANCE_REPORT.md) | Live demo QA audit, test results, and release readiness verdict |
+| [Incident report](docs/INCIDENT_REPORT.md) | Root-cause analysis & safe recovery of 2026-12-14 SQLCipher deadlock |
+| [Database concurrency](docs/DATABASE_CONCURRENCY.md) | Lock hierarchy, VFS serialization, and FastAPI offloading rules |
+| [Recovery & backup](docs/RECOVERY_AND_BACKUP.md) | SQLite-safe pre-recovery backup and post-restart verification |
 | [Architecture](docs/ARCHITECTURE.md) | Components, trust boundaries and data flow |
 | [System design](docs/SYSTEM_DESIGN.md) | Deterministic control, persistence and failure handling |
 | [Security & privacy](docs/SECURITY_AND_PRIVACY.md) | Authentication, authorization, encryption and data lifecycle |
@@ -278,6 +317,7 @@ These are reproducible check commands, not a claim that a fresh test run was per
 | [State machines](docs/STATE_MACHINES.md) | Arrival, routine, help and emergency semantics |
 | [Testing](docs/TESTING.md) | Test structure and verification guidance |
 | [Hardware integration](docs/HARDWARE_INTEGRATION.md) | Door adapter boundary and device integration status |
+| [Client integration checklist](docs/CLIENT_INTEGRATION_CHECKLIST.md) | External client hardware/API dependencies and completion classification |
 | [Limitations & roadmap](docs/LIMITATIONS.md) | Known gaps and future work |
 | [Contributing](docs/CONTRIBUTING.md) | Development and contribution expectations |
 

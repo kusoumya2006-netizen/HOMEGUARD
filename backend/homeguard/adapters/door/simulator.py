@@ -389,6 +389,20 @@ class SimulatorAdapter:
                 health_status=AdapterHealthState.DEGRADED,
             )
 
+    async def simulate_heartbeat_timeout(self) -> AdapterHealthReport:
+        """Force watchdog heartbeat expiry so adapter enters fail-closed OFFLINE state."""
+        future_sec = (
+            (self._watchdog.heartbeat_age_seconds() or 0.0)
+            + self._watchdog.timeout_seconds
+            + 60.0
+            + (time.monotonic_ns() / 1_000_000_000.0)
+        )
+        self._connected = False
+        self._watchdog.evaluate(now_sec=future_sec)
+        await self._handle_watchdog_offline()
+        self._last_error_code = "HEARTBEAT_TIMEOUT"
+        return await self.health_check()
+
     async def simulate_disconnect_and_reconnect(
         self,
         *,

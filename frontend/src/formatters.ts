@@ -307,9 +307,11 @@ export interface AuditActivityPresentation {
 
 export function describeAuditEvent(entry: AuditLogSummary): AuditActivityPresentation {
   switch (entry.action) {
+    case "CONFIRM_ARRIVAL":
     case "ARRIVAL_PARENT_CONFIRMED":
     case "PARENT_CONFIRMED":
       return { title: "Arrival confirmed by parent", category: "arrival", tone: "ok" };
+    case "SKIP_OR_VERIFY_STEP":
     case "STEP_PARENT_OVERRIDE":
       return { title: "Parent updated routine step verification", category: "arrival", tone: "ok" };
     case "SESSION_PARENT_PAUSE":
@@ -318,11 +320,27 @@ export function describeAuditEvent(entry: AuditLogSummary): AuditActivityPresent
       return { title: "Routine monitoring resumed by parent", category: "arrival", tone: "ok" };
     case "ROUTINE_STEP_UPSERT":
       return { title: "Routine step added or updated", category: "arrival", tone: "neutral" };
+    case "ROUTINE_STEP_DELETED":
+      return { title: "Routine step deleted by parent", category: "arrival", tone: "warn" };
+    case "ROUTINE_STEP_DELETE":
+      return {
+        title:
+          entry.outcome === "OK"
+            ? "Routine step deleted"
+            : "Routine step deletion blocked (historical evidence preserved)",
+        category: "arrival",
+        tone: entry.outcome === "OK" ? "warn" : "neutral",
+      };
+    case "ROUTINE_STEPS_REORDERED":
+      return { title: "Routine steps reordered by parent", category: "arrival", tone: "neutral" };
+    case "ACK_EMERGENCY":
+      return { title: "Emergency alarm silenced locally by parent", category: "safety", tone: "warn" };
     case "EMERGENCY_CLEARED":
     case "CLEAR_EMERGENCY":
       return { title: "Emergency cleared by Admin Parent", category: "safety", tone: "ok" };
     case "OPERATIONAL_RECOVERY_AUTHORIZED":
       return { title: "Storage recovery authorized and reconciled", category: "safety", tone: "ok" };
+    case "BACKUP_AND_RECOVERY":
     case "BACKUP_EXPORTED":
       return { title: "Encrypted local backup exported", category: "security", tone: "ok" };
     case "AUTH_LOGIN":
@@ -344,6 +362,8 @@ export function describeAuditEvent(entry: AuditLogSummary): AuditActivityPresent
       return { title: "Parent signed out", category: "security", tone: "neutral" };
     case "ACCOUNT_CREATED":
       return { title: "Household account created", category: "security", tone: "neutral" };
+    case "HOUSEHOLD_MEMBER_REMOVED":
+      return { title: "Household member removed by Admin Parent", category: "security", tone: "warn" };
     case "TOTP_UPDATED":
       return { title: "Two-factor authenticator updated", category: "security", tone: "neutral" };
     case "DEV_PASSWORD_RESET":

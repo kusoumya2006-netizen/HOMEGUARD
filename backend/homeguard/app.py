@@ -20,24 +20,33 @@ from speech_worker import SpeechWorkerService
 from homeguard import __version__
 from homeguard.adapters.ai import DeterministicIntentClassifier
 from homeguard.adapters.button import ButtonSimulator
-from homeguard.adapters.door import SimulatorAdapter
+from homeguard.adapters.door import (
+    DeferredAdapterConfig,
+    DeferredClientDoorAdapter,
+    DoorAdapterPort,
+    SimulatorAdapter,
+)
 from homeguard.adapters.speech import (
     LocalAudioPlaybackAdapter,
+    MacOSNativeSTTProvider,
     PreCachedAudioBank,
     SimulatedAudioDeviceDriver,
     SimulatedSTTProvider,
     SimulatedTTSProvider,
+    STTProvider,
 )
 from homeguard.api.auth import router as auth_router
 from homeguard.api.dev_simulator import router as dev_simulator_router
 from homeguard.api.events import EventBus
 from homeguard.api.events import router as events_router
+from homeguard.api.experience import router as experience_router
 from homeguard.api.health import RuntimeStatus
 from homeguard.api.health import router as health_router
 from homeguard.api.parent import router as parent_router
 from homeguard.config import HomeguardSettings, configure_logging, load_settings
 from homeguard.config.logging import log_diagnostic
 from homeguard.domain.enums import EnvironmentMode
+from homeguard.experience import ExperienceDemoManager, HomeguardGuideService
 from homeguard.orchestrator import ArrivalController, OperationalRecoveryCoordinator
 from homeguard.persistence import (
     AuthRepository,
@@ -108,9 +117,10 @@ def create_app(
         ephemeral_dir: tempfile.TemporaryDirectory[str] | None = None
         monitor_task: asyncio.Task[None] | None = None
         monitor_async_lock = asyncio.Lock()
-        door_adapter: SimulatorAdapter | None = None
+        door_adapter: DoorAdapterPort | None = None
         button_adapter: ButtonSimulator | None = None
         resolved_arrival_controller: ArrivalController | None = None
+        stt_provider: STTProvider | None = None
 
         try:
             configured_data_dir = resolved_settings.persistence.data_dir
@@ -315,7 +325,20 @@ def create_app(
                 fixture_audio_dir if fixture_audio_dir.is_dir() else None
             )
             audio_device = SimulatedAudioDeviceDriver()
-            stt_provider = SimulatedSTTProvider()
+            if resolved_settings.adapters.speech_provider == "macos_native":
+                fallback_stt = (
+                    SimulatedSTTProvider()
+                    if resolved_settings.adapters.macos_speech_fallback_to_simulator
+                    else None
+                )
+                stt_provider = MacOSNativeSTTProvider(
+                    binary_path=resolved_settings.adapters.macos_speech_binary_path,
+                    locale=resolved_settings.adapters.macos_speech_locale,
+                    timeout_sec=resolved_settings.adapters.macos_speech_timeout_sec,
+                    fallback_provider=fallback_stt,
+                )
+            else:
+                stt_provider = SimulatedSTTProvider()
             shared_prompt_player = LocalAudioPlaybackAdapter(
                 wav_bank=audio_bank,
                 tts_provider=SimulatedTTSProvider(),
@@ -400,35 +423,65 @@ def create_app(
             application.state.safety_coordinator = resolved_safety_coordinator
             application.state.voice_coordinator = resolved_voice_coordinator
 
-            if resolved_settings.is_dev_simulator_enabled:
+            if (
+                resolved_settings.adapters.door_provider == "deferred_client"
+                or resolved_settings.is_dev_simulator_enabled
+            ):
                 door_repository = DoorEventRepository(
                     db_path=db_path,
                     key_provider=resolved_provider,
                     writer_coordinator=coordinator,
                 )
-                door_adapter = SimulatorAdapter(
-                    debounce_ms=resolved_settings.adapters.door_debounce_ms,
-                    cooldown_seconds=resolved_settings.adapters.door_reentry_cooldown_seconds,
-                    heartbeat_timeout_seconds=(
-                        resolved_settings.adapters.door_heartbeat_timeout_seconds
-                    ),
-                    repository=door_repository,
-                )
-                button_adapter = ButtonSimulator(
-                    long_press_threshold_ms=(
-                        resolved_settings.adapters.button_long_press_threshold_ms
-                    ),
-                )
-                resolved_arrival_controller.attach_door_adapter(door_adapter)
-                resolved_arrival_controller.attach_button_adapter(button_adapter)
-                active_ctx_sid, _, _ = resolved_arrival_controller.get_safety_context()
-                if active_ctx_sid is not None:
-                    door_adapter.cooldown.set_active_session(door_adapter.default_door_id, True)
-                await door_adapter.start()
-                await button_adapter.start()
+                if resolved_settings.adapters.door_provider == "deferred_client":
+                    deferred_adapter = DeferredClientDoorAdapter(
+                        config=DeferredAdapterConfig(
+                            debounce_ms=resolved_settings.adapters.door_debounce_ms,
+                            cooldown_seconds=resolved_settings.adapters.door_reentry_cooldown_seconds,
+                            heartbeat_timeout_seconds=(
+                                resolved_settings.adapters.door_heartbeat_timeout_seconds
+                            ),
+                        ),
+                        repository=door_repository,
+                    )
+                    door_adapter = deferred_adapter
+                    resolved_arrival_controller.attach_door_adapter(deferred_adapter)
+                    active_ctx_sid, _, _ = resolved_arrival_controller.get_safety_context()
+                    if active_ctx_sid is not None:
+                        deferred_adapter.cooldown.set_active_session(
+                            deferred_adapter.default_door_id,
+                            True,
+                        )
+                    await deferred_adapter.start()
+                elif resolved_settings.is_dev_simulator_enabled:
+                    sim_adapter = SimulatorAdapter(
+                        debounce_ms=resolved_settings.adapters.door_debounce_ms,
+                        cooldown_seconds=resolved_settings.adapters.door_reentry_cooldown_seconds,
+                        heartbeat_timeout_seconds=(
+                            resolved_settings.adapters.door_heartbeat_timeout_seconds
+                        ),
+                        repository=door_repository,
+                    )
+                    door_adapter = sim_adapter
+                    resolved_arrival_controller.attach_door_adapter(sim_adapter)
+                    active_ctx_sid, _, _ = resolved_arrival_controller.get_safety_context()
+                    if active_ctx_sid is not None:
+                        sim_adapter.cooldown.set_active_session(
+                            sim_adapter.default_door_id,
+                            True,
+                        )
+                    await sim_adapter.start()
                 application.state.door_repository = door_repository
                 application.state.door_adapter = door_adapter
-                application.state.button_adapter = button_adapter
+
+                if resolved_settings.is_dev_simulator_enabled:
+                    button_adapter = ButtonSimulator(
+                        long_press_threshold_ms=(
+                            resolved_settings.adapters.button_long_press_threshold_ms
+                        ),
+                    )
+                    resolved_arrival_controller.attach_button_adapter(button_adapter)
+                    await button_adapter.start()
+                    application.state.button_adapter = button_adapter
 
         except Exception as exc:
             err_code = (
@@ -464,6 +517,9 @@ def create_app(
         finally:
             runtime.shutting_down = True
             runtime.ready = False
+            if isinstance(stt_provider, MacOSNativeSTTProvider):
+                with suppress(Exception):
+                    stt_provider.cancel()
             if resolved_arrival_controller is not None:
                 with suppress(Exception):
                     resolved_arrival_controller.detach_adapters()
@@ -477,6 +533,10 @@ def create_app(
                 monitor_task.cancel()
                 with suppress(asyncio.CancelledError):
                     await monitor_task
+            exp_mgr = getattr(application.state, "experience_manager", None)
+            if isinstance(exp_mgr, ExperienceDemoManager):
+                with suppress(Exception):
+                    await exp_mgr.close()
             if ephemeral_dir is not None:
                 with suppress(Exception):
                     ephemeral_dir.cleanup()
@@ -524,6 +584,8 @@ def create_app(
     app.state.door_repository = None
     app.state.door_adapter = None
     app.state.button_adapter = None
+    app.state.experience_manager = ExperienceDemoManager()
+    app.state.guide_service = HomeguardGuideService()
 
     @app.middleware("http")
     async def request_audit_middleware(
@@ -571,6 +633,7 @@ def create_app(
     app.include_router(auth_router)
     app.include_router(events_router)
     app.include_router(parent_router)
+    app.include_router(experience_router)
     if resolved_settings.is_dev_simulator_enabled:
         app.include_router(dev_simulator_router)
     return app

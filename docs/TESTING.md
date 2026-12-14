@@ -8,6 +8,7 @@
 | `tests/integration/` | Application lifecycle, persistence, door simulator, routine, help/emergency and parent API |
 | `tests/privacy/` | Audio privacy and zeroization behavior |
 | `tests/chaos/` | Recovery, scheduler and reliability/failure-oriented scenarios |
+| `native/macos_speech/Tests/` | Native macOS Speech adapter conversion, zeroization, timeout, cancellation and mocked recognition tests (`swift test`) |
 | `frontend/tests/` | Dashboard behavior and frontend regression tests |
 
 ## Commands
@@ -15,11 +16,18 @@
 From the repository root:
 
 ```bash
-uv run ruff check .
-uv run mypy backend tests scripts
-uv run pytest
+uv run --offline ruff check .
+uv run --offline mypy backend tests scripts speech_worker
+uv run --offline pytest -v
+uv run --offline python scripts/run_dev_scenarios.py --json
 npm --prefix frontend test
 npm --prefix frontend run build
+```
+
+For the optional macOS Speech Swift package (macOS host):
+
+```bash
+cd native/macos_speech && swift test
 ```
 
 Additional environment checks:
@@ -40,10 +48,12 @@ The checked-in test modules indicate coverage for:
 - SQLCipher schema, backup/restore, key rotation and recovery;
 - door/button adapter behavior and simulator API;
 - arrival, routine, help and emergency workflows;
+- Experience Centre sandbox isolation, Virtual Hardware Lab (`aiphone_*` isolation + `switchbot_*` `DoorAdapterPort`/timeout recovery), AI Guide grounding/safety rules, and Data & Privacy safeguards;
 - authentication, RBAC and parent API;
 - privacy cleanup and audio-buffer zeroization;
 - scheduler/recovery reliability;
-- frontend dashboard behavior.
+- deterministic 9-scenario local runner (`scripts/run_dev_scenarios.py`);
+- frontend dashboard, Experience Centre, Guide drawer and Data & Privacy behavior.
 
 ## Reporting results
 

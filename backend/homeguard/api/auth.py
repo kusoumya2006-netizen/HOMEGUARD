@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from contextlib import suppress
 from typing import Annotated, Literal
@@ -249,18 +250,27 @@ async def login(
         )
 
     try:
-        account = repo.get_account_by_username(payload.username.strip())
+        account = await asyncio.to_thread(
+            repo.get_account_by_username,
+            payload.username.strip(),
+        )
     except PersistenceError as exc:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail=f"Authentication storage unavailable: {exc.error_code}",
         ) from exc
 
-    if account is None or not account.active or not verify_password(
-        payload.password, account.argon2_hash
-    ):
+    password_valid = await asyncio.to_thread(
+        lambda: (
+            account is not None
+            and account.active
+            and verify_password(payload.password, account.argon2_hash)
+        )
+    )
+    if account is None or not account.active or not password_valid:
         limiter.record_failure(rate_key)
-        _audit_auth_event(
+        await asyncio.to_thread(
+            _audit_auth_event,
             repo,
             actor_id=payload.username.strip()[:64] or "unknown",
             actor_role="SYSTEM",
@@ -285,7 +295,8 @@ async def login(
         not payload.totp_code or not verify_totp(account.totp_secret_enc, payload.totp_code)
     ):
         limiter.record_failure(rate_key)
-        _audit_auth_event(
+        await asyncio.to_thread(
+            _audit_auth_event,
             repo,
             actor_id=account.id,
             actor_role=account.role,
@@ -318,7 +329,8 @@ async def login(
         secure=settings.security.tls_enabled,
         path="/",
     )
-    _audit_auth_event(
+    await asyncio.to_thread(
+        _audit_auth_event,
         repo,
         actor_id=account.id,
         actor_role=account.role,
@@ -361,11 +373,23 @@ async def step_up(
     settings: HomeguardSettings = request.app.state.settings
     client_ip = _client_ip(request)
 
-    account = repo.get_account_by_id(session.account_id)
-    if account is None or not account.active or not verify_password(
-        payload.password, account.argon2_hash
-    ):
-        _audit_auth_event(
+    try:
+        account = await asyncio.to_thread(repo.get_account_by_id, session.account_id)
+    except PersistenceError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=f"Authentication storage unavailable: {exc.error_code}",
+        ) from exc
+    password_ok = await asyncio.to_thread(
+        lambda: (
+            account is not None
+            and account.active
+            and verify_password(payload.password, account.argon2_hash)
+        )
+    )
+    if account is None or not account.active or not password_ok:
+        await asyncio.to_thread(
+            _audit_auth_event,
             repo,
             actor_id=session.account_id,
             actor_role=session.role,
@@ -389,7 +413,8 @@ async def step_up(
         )
 
     store.grant_step_up(session.session_id)
-    _audit_auth_event(
+    await asyncio.to_thread(
+        _audit_auth_event,
         repo,
         actor_id=session.account_id,
         actor_role=session.role,
@@ -426,7 +451,8 @@ async def logout(
     pending_store.discard(session.account_id)
     store.revoke_session(session.session_id)
     response.delete_cookie(key=SESSION_COOKIE_NAME, path="/")
-    _audit_auth_event(
+    await asyncio.to_thread(
+        _audit_auth_event,
         repo,
         actor_id=session.account_id,
         actor_role=session.role,
@@ -449,7 +475,13 @@ async def get_me(
     store = get_session_store(request)
     pending_store = _get_pending_totp_store(request)
     settings: HomeguardSettings = request.app.state.settings
-    account = repo.get_account_by_id(session.account_id)
+    try:
+        account = await asyncio.to_thread(repo.get_account_by_id, session.account_id)
+    except PersistenceError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=f"Authentication storage unavailable: {exc.error_code}",
+        ) from exc
     return AuthSessionResponse(
         account_id=session.account_id,
         username=session.username,
@@ -473,6 +505,13 @@ async def list_accounts(
     """List parent and caregiver accounts (ADMIN_PARENT + <=5m step-up)."""
     repo = _get_auth_repository(request)
     pending_store = _get_pending_totp_store(request)
+    try:
+        items = await asyncio.to_thread(repo.list_accounts, include_inactive=include_inactive)
+    except PersistenceError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=f"Authentication storage unavailable: {exc.error_code}",
+        ) from exc
     return [
         AccountSummaryResponse(
             account_id=item.id,
@@ -484,7 +523,7 @@ async def list_accounts(
             totp_status=_compute_totp_status(item, pending_store),
             created_at_utc=item.created_at_utc,
         )
-        for item in repo.list_accounts(include_inactive=include_inactive)
+        for item in items
     ]
 
 
@@ -523,7 +562,8 @@ async def remove_account(
         )
 
     try:
-        removed_account, already_removed = repo.deactivate_account(
+        removed_account, already_removed = await asyncio.to_thread(
+            repo.deactivate_account,
             target_account_id=account_id,
             actor_id=session.account_id,
             actor_role=session.role,
@@ -601,9 +641,10 @@ async def create_account(
 ) -> AccountSummaryResponse:
     """Create a parent or caregiver account without auto-activating or exposing TOTP secrets."""
     repo = _get_auth_repository(request)
-    pw_hash = hash_password(payload.password)
     try:
-        created = repo.create_account(
+        pw_hash = await asyncio.to_thread(hash_password, payload.password)
+        created = await asyncio.to_thread(
+            repo.create_account,
             username=payload.username.strip(),
             argon2_hash=pw_hash,
             role=payload.role,
@@ -685,7 +726,13 @@ async def setup_own_totp(
     """Start 2-phase TOTP enrollment; generates pending secret without activating it yet."""
     repo = _get_auth_repository(request)
     pending_store = _get_pending_totp_store(request)
-    account = repo.get_account_by_id(session.account_id)
+    try:
+        account = await asyncio.to_thread(repo.get_account_by_id, session.account_id)
+    except PersistenceError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=f"Authentication storage unavailable: {exc.error_code}",
+        ) from exc
     if account is None or not account.active:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Account not found.")
     replacing_active = account.totp_secret_enc is not None
@@ -694,7 +741,8 @@ async def setup_own_totp(
         username=account.username,
         replacing_active=replacing_active,
     )
-    _audit_auth_event(
+    await asyncio.to_thread(
+        _audit_auth_event,
         repo,
         actor_id=session.account_id,
         actor_role=session.role,
@@ -724,7 +772,13 @@ async def confirm_own_totp(
     repo = _get_auth_repository(request)
     store = get_session_store(request)
     pending_store = _get_pending_totp_store(request)
-    account = repo.get_account_by_id(session.account_id)
+    try:
+        account = await asyncio.to_thread(repo.get_account_by_id, session.account_id)
+    except PersistenceError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=f"Authentication storage unavailable: {exc.error_code}",
+        ) from exc
     if account is None or not account.active:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Account not found.")
 
@@ -737,7 +791,8 @@ async def confirm_own_totp(
             has_active_secret=account.totp_secret_enc is not None,
         )
     except PendingTotpError as exc:
-        _audit_auth_event(
+        await asyncio.to_thread(
+            _audit_auth_event,
             repo,
             actor_id=session.account_id,
             actor_role=session.role,
@@ -758,15 +813,24 @@ async def confirm_own_totp(
             ) from exc
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 
-    repo.set_totp_secret(
-        account_id=session.account_id,
-        totp_secret_enc=pending.secret,
-        actor_id=session.account_id,
-        actor_role=session.role,
-        source_ip=_client_ip(request),
-    )
+    try:
+        def _activate_and_reload() -> ParentAccountRecord | None:
+            repo.set_totp_secret(
+                account_id=session.account_id,
+                totp_secret_enc=pending.secret,
+                actor_id=session.account_id,
+                actor_role=session.role,
+                source_ip=_client_ip(request),
+            )
+            return repo.get_account_by_id(session.account_id)
+
+        updated = await asyncio.to_thread(_activate_and_reload)
+    except PersistenceError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=f"Authentication storage unavailable: {exc.error_code}",
+        ) from exc
     store.clear_totp_enrollment_pending(session.session_id)
-    updated = repo.get_account_by_id(session.account_id)
     assert updated is not None
     return AccountSummaryResponse(
         account_id=updated.id,
@@ -789,7 +853,13 @@ async def disable_own_totp(
     """Disable own active TOTP after step-up, password, and valid 6-digit code verification."""
     repo = _get_auth_repository(request)
     pending_store = _get_pending_totp_store(request)
-    account = repo.get_account_by_id(session.account_id)
+    try:
+        account = await asyncio.to_thread(repo.get_account_by_id, session.account_id)
+    except PersistenceError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=f"Authentication storage unavailable: {exc.error_code}",
+        ) from exc
     if account is None or not account.active:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Account not found.")
     if account.totp_secret_enc is None:
@@ -802,10 +872,10 @@ async def disable_own_totp(
             status_code=status.HTTP_409_CONFLICT,
             detail="Two-factor authentication is required by policy for this account.",
         )
-    if not verify_password(payload.password, account.argon2_hash) or not verify_totp(
-        account.totp_secret_enc, payload.totp_code
-    ):
-        _audit_auth_event(
+    pw_ok = await asyncio.to_thread(verify_password, payload.password, account.argon2_hash)
+    if not pw_ok or not verify_totp(account.totp_secret_enc, payload.totp_code):
+        await asyncio.to_thread(
+            _audit_auth_event,
             repo,
             actor_id=session.account_id,
             actor_role=session.role,
@@ -821,14 +891,23 @@ async def disable_own_totp(
         )
 
     pending_store.discard(session.account_id)
-    repo.set_totp_secret(
-        account_id=session.account_id,
-        totp_secret_enc=None,
-        actor_id=session.account_id,
-        actor_role=session.role,
-        source_ip=_client_ip(request),
-    )
-    updated = repo.get_account_by_id(session.account_id)
+    try:
+        def _disable_and_reload() -> ParentAccountRecord | None:
+            repo.set_totp_secret(
+                account_id=session.account_id,
+                totp_secret_enc=None,
+                actor_id=session.account_id,
+                actor_role=session.role,
+                source_ip=_client_ip(request),
+            )
+            return repo.get_account_by_id(session.account_id)
+
+        updated = await asyncio.to_thread(_disable_and_reload)
+    except PersistenceError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=f"Authentication storage unavailable: {exc.error_code}",
+        ) from exc
     assert updated is not None
     return AccountSummaryResponse(
         account_id=updated.id,
@@ -851,7 +930,13 @@ async def cancel_own_totp(
     repo = _get_auth_repository(request)
     pending_store = _get_pending_totp_store(request)
     cancelled = pending_store.discard(session.account_id)
-    account = repo.get_account_by_id(session.account_id)
+    try:
+        account = await asyncio.to_thread(repo.get_account_by_id, session.account_id)
+    except PersistenceError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=f"Authentication storage unavailable: {exc.error_code}",
+        ) from exc
     return TotpCancelResponse(
         cancelled=cancelled,
         totp_enabled=bool(account and account.totp_secret_enc is not None),

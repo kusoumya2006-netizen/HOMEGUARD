@@ -3,7 +3,9 @@ import { createSingleFlightRunner, isSnapshotStale } from "./actionGuard.ts";
 import { ActivityView } from "./ActivityView.tsx";
 import { ApiRequestError, HomeguardDemoApiClient, HomeguardParentApiClient } from "./api.ts";
 import { DiagnosticsView } from "./DiagnosticsView.tsx";
+import { ExperienceCentreView } from "./ExperienceCentreView.tsx";
 import { formatGreeting } from "./formatters.ts";
+import { HomeguardGuideDrawer, type GuideMessageItem } from "./HomeguardGuideDrawer.tsx";
 import { HomeView } from "./HomeView.tsx";
 import { RoutineView } from "./RoutineView.tsx";
 import { SafetyView } from "./SafetyView.tsx";
@@ -16,12 +18,16 @@ import type {
   ConnectionStatus,
   DashboardSnapshot,
   DashboardTab,
+  ExperienceArchitectureResponse,
+  ExperienceDemoState,
   LiveStreamEventItem,
   ParentAuthSession,
   PendingTotpSetup,
+  PrivacyOverviewResponse,
   ReadinessResponse,
   Role,
   RoutineDefinition,
+  SessionHistoryItem,
 } from "./types.ts";
 
 const POLL_INTERVAL_MS = 1500;
@@ -43,6 +49,15 @@ export function App() {
   const [accounts, setAccounts] = useState<AccountSummary[]>([]);
   const [pendingTotp, setPendingTotp] = useState<PendingTotpSetup | null>(null);
   const [totpChallengeRequired, setTotpChallengeRequired] = useState(false);
+  const [sessionsHistory, setSessionsHistory] = useState<SessionHistoryItem[]>([]);
+  const [privacyOverview, setPrivacyOverview] = useState<PrivacyOverviewResponse | null>(null);
+  const [experienceDemo, setExperienceDemo] = useState<ExperienceDemoState | null>(null);
+  const [experienceArch, setExperienceArch] = useState<ExperienceArchitectureResponse | null>(null);
+  const [guideOpen, setGuideOpen] = useState(false);
+  const [guideMinimized, setGuideMinimized] = useState(false);
+  const [guidePresentationMode, setGuidePresentationMode] = useState(false);
+  const [guideBusy, setGuideBusy] = useState(false);
+  const [guideMessages, setGuideMessages] = useState<GuideMessageItem[]>([]);
   const [lastBackupResult, setLastBackupResult] = useState<{
     backup_id: string;
     scrubbed_rows: number;
@@ -69,6 +84,12 @@ export function App() {
     setAccounts([]);
     setPendingTotp(null);
     setTotpChallengeRequired(false);
+    setSessionsHistory([]);
+    setPrivacyOverview(null);
+    setExperienceDemo(null);
+    setExperienceArch(null);
+    setGuideMessages([]);
+    setGuideOpen(false);
     setLastBackupResult(null);
     setLiveEvents([]);
     setSseConnected(false);
@@ -137,6 +158,20 @@ export function App() {
       setParentSnapshot(activeSnap);
       setRoutines(routineList);
       setConnectionStatus("connected");
+
+      const [histRes, privRes] = await Promise.allSettled([
+        parentClient.getSessionsHistory(30),
+        parentClient.getPrivacyOverview(),
+      ]);
+      if (pollGenRef.current !== startGen) {
+        return;
+      }
+      if (histRes.status === "fulfilled") {
+        setSessionsHistory(histRes.value);
+      }
+      if (privRes.status === "fulfilled") {
+        setPrivacyOverview(privRes.value);
+      }
 
       if (me.role === "ADMIN_PARENT" && me.step_up_valid) {
         const [logsRes, acctsRes] = await Promise.allSettled([
@@ -278,6 +313,72 @@ export function App() {
     [refreshParent, refreshSystemAndDev],
   );
 
+  const loadExperienceData = useCallback(async () => {
+    try {
+      const [demoState, arch] = await Promise.all([
+        parentClient.getExperienceDemo(),
+        experienceArch ? Promise.resolve(experienceArch) : parentClient.getExperienceArchitecture(),
+      ]);
+      setExperienceDemo(demoState);
+      setExperienceArch(arch);
+    } catch {
+      // Handled by connection / action feedback banners.
+    }
+  }, [experienceArch, parentClient]);
+
+  useEffect(() => {
+    if (
+      activeTab === "experience" &&
+      authSession &&
+      !Boolean(authSession.totp_enrollment_pending)
+    ) {
+      void loadExperienceData();
+    }
+  }, [
+    activeTab,
+    authSession?.account_id,
+    authSession?.totp_enrollment_pending,
+    loadExperienceData,
+  ]);
+
+  const askGuide = async (opts: {
+    question: string;
+    skillLevel: "beginner" | "technical";
+    presentationMode: boolean;
+  }) => {
+    setGuideBusy(true);
+    setGuideMessages((prev) => [
+      ...prev,
+      { id: `u-${Date.now()}`, role: "user", text: opts.question },
+    ]);
+    try {
+      const resp = await parentClient.askHomeguardGuide({
+        question: opts.question,
+        section: activeTab,
+        skill_level: opts.skillLevel,
+        presentation_mode: opts.presentationMode,
+      });
+      setGuideMessages((prev) => [
+        ...prev,
+        { id: `a-${Date.now()}`, role: "assistant", text: resp.answer, meta: resp },
+      ]);
+    } catch (err) {
+      setGuideMessages((prev) => [
+        ...prev,
+        {
+          id: `err-${Date.now()}`,
+          role: "assistant",
+          text:
+            err instanceof Error
+              ? err.message
+              : "Unable to query HOMEGUARD Guide right now.",
+        },
+      ]);
+    } finally {
+      setGuideBusy(false);
+    }
+  };
+
   // Allow Diagnostics view explicitly when unauthenticated in DEVELOPMENT mode
   if (authSession === null) {
     if (devAvailable && activeTab === "diagnostics") {
@@ -328,6 +429,7 @@ export function App() {
               busy={busy || connectionStatus === "disconnected"}
               actions={{
                 onSimulateDoorOpen: () => void runAction("Simulate door opening", () => devClient.simulateDoorOpen()),
+                onSendDoorHeartbeat: () => void runAction("Send door heartbeat", () => devClient.sendDoorHeartbeat()),
                 onResetCooldown: () => void runAction("Reset cooldown", () => devClient.resetDemoCooldown()),
                 onConfirmChild: () => void runAction("Child confirmation", () => devClient.confirmArrivalChild()),
                 onDismissArrival: () => void runAction("Adult dismissal", () => devClient.dismissArrival()),
@@ -384,6 +486,7 @@ export function App() {
         { id: "routine", label: "Daily Routine" },
         { id: "safety", label: "Safety" },
         { id: "activity", label: "Activity" },
+        { id: "experience", label: "Experience Centre" },
         { id: "settings", label: "Settings" },
       ];
 
@@ -561,6 +664,16 @@ export function App() {
                 }),
               )
             }
+            onDeleteStep={(routineId, stepId) =>
+              void runAction("Delete routine step", () =>
+                parentClient.deleteRoutineStep(routineId, stepId),
+              )
+            }
+            onReorderSteps={(routineId, stepIds) =>
+              void runAction("Reorder routine steps", () =>
+                parentClient.reorderRoutineSteps(routineId, stepIds),
+              )
+            }
           />
         ) : activeTab === "safety" ? (
           <SafetyView
@@ -592,15 +705,75 @@ export function App() {
               void runAction("Identity confirmation", () => parentClient.stepUp(pw, totp))
             }
           />
+        ) : activeTab === "experience" ? (
+          <ExperienceCentreView
+            demoState={experienceDemo}
+            architecture={experienceArch}
+            busy={actionsDisabled}
+            onRunDemoAction={(action, utterance) =>
+              void runAction(`Experience demo: ${action}`, async () => {
+                try {
+                  const next = await parentClient.runExperienceDemoAction(action, utterance);
+                  setExperienceDemo(next);
+                } catch (err) {
+                  await loadExperienceData();
+                  throw err;
+                }
+              })
+            }
+            onOpenGuide={(opts) => {
+              setGuideOpen(true);
+              setGuideMinimized(false);
+              if (opts?.presentationMode !== undefined) {
+                setGuidePresentationMode(opts.presentationMode);
+              }
+              if (opts?.initialQuestion) {
+                void askGuide({
+                  question: opts.initialQuestion,
+                  skillLevel: "beginner",
+                  presentationMode: Boolean(opts.presentationMode),
+                });
+              } else if (opts?.presentationMode) {
+                void askGuide({
+                  question: "Client Presentation Mode",
+                  skillLevel: "beginner",
+                  presentationMode: true,
+                });
+              }
+            }}
+          />
         ) : activeTab === "settings" || enrollmentLocked ? (
           <SettingsView
             authSession={authSession}
             snapshot={parentSnapshot}
             readiness={readiness}
             accounts={accounts}
+            routines={routines}
+            sessionsHistory={sessionsHistory}
+            privacyOverview={privacyOverview}
             pendingTotp={pendingTotp}
             lastBackupResult={lastBackupResult}
             busy={actionsDisabled}
+            onCreateRoutine={(payload) =>
+              void runAction(`Create routine ${payload.name}`, () =>
+                parentClient.createRoutine(payload),
+              )
+            }
+            onArchiveRoutine={(rid) =>
+              void runAction("Archive routine", () => parentClient.archiveRoutine(rid))
+            }
+            onUnarchiveRoutine={(rid) =>
+              void runAction("Restore routine", () => parentClient.unarchiveRoutine(rid))
+            }
+            onDeleteRoutine={(rid) =>
+              void runAction("Delete routine", () => parentClient.deleteRoutine(rid))
+            }
+            onHouseholdCleanup={(payload) =>
+              runAction("Household data governance", () =>
+                parentClient.executeHouseholdCleanup(payload),
+              )
+            }
+            onNavigateTab={(tab) => setActiveTab(tab)}
             onStepUp={(pw, totp) =>
               void runAction("Identity confirmation", () => parentClient.stepUp(pw, totp))
             }
@@ -680,6 +853,7 @@ export function App() {
             busy={actionsDisabled}
             actions={{
               onSimulateDoorOpen: () => void runAction("Simulate door opening", () => devClient.simulateDoorOpen()),
+              onSendDoorHeartbeat: () => void runAction("Send door heartbeat", () => devClient.sendDoorHeartbeat()),
               onResetCooldown: () => void runAction("Reset cooldown", () => devClient.resetDemoCooldown()),
               onConfirmChild: () => void runAction("Child confirmation", () => devClient.confirmArrivalChild()),
               onDismissArrival: () => void runAction("Adult dismissal", () => devClient.dismissArrival()),
@@ -702,6 +876,32 @@ export function App() {
           />
         ) : null}
       </main>
+
+      {!enrollmentLocked ? (
+        <HomeguardGuideDrawer
+          activeTab={activeTab}
+          open={guideOpen}
+          minimized={guideMinimized}
+          presentationMode={guidePresentationMode}
+          busy={guideBusy || actionsDisabled}
+          messages={guideMessages}
+          onToggleOpen={() => {
+            setGuideOpen(true);
+            setGuideMinimized(false);
+          }}
+          onToggleMinimized={() => setGuideMinimized((prev) => !prev)}
+          onClose={() => setGuideOpen(false)}
+          onAsk={askGuide}
+          onTogglePresentationMode={setGuidePresentationMode}
+          onRunGuidedDemoAction={(action) => {
+            setActiveTab("experience");
+            void runAction(`Guided Experience demo: ${action}`, async () => {
+              const next = await parentClient.runExperienceDemoAction(action);
+              setExperienceDemo(next);
+            });
+          }}
+        />
+      ) : null}
     </div>
   );
 }

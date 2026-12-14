@@ -11,6 +11,10 @@ from homeguard.adapters.door.debouncer import (
     ContactDebouncer,
 )
 from homeguard.adapters.door.deduplicator import DoorEventDeduplicator
+from homeguard.adapters.door.deferred_client import (
+    DeferredAdapterConfig,
+    DeferredClientDoorAdapter,
+)
 from homeguard.adapters.door.health import (
     DEFAULT_HEARTBEAT_TIMEOUT_SEC,
     AdapterHeartbeatWatchdog,
@@ -48,6 +52,8 @@ __all__ = [
     "DEFAULT_DEBOUNCE_MS",
     "DEFAULT_HEARTBEAT_TIMEOUT_SEC",
     "DEFAULT_REENTRY_COOLDOWN_SEC",
+    "DeferredAdapterConfig",
+    "DeferredClientDoorAdapter",
     "DoorAdapterError",
     "DoorAdapterPort",
     "DoorConditioningDecision",

@@ -1346,7 +1346,7 @@ class SessionRepository:
             routine_id,
             step_id,
             "ROUTINE_STEP_UPSERT",
-            now_iso,
+            f"{now_iso}:{uuid4().hex}",
         )
         with self._writer_coordinator.acquire():
             conn = self._open_conn(readonly=False)
@@ -1358,6 +1358,19 @@ class SessionRepository:
                 ).fetchone()
                 if routine_exists is None:
                     raise InvalidSessionTransitionError(f"Routine not found: {routine_id}")
+                order_conflict = conn.execute(
+                    """
+                    SELECT id FROM TASK_STEPS
+                    WHERE routine_id = ? AND step_order = ? AND id != ?;
+                    """,
+                    (routine_id, step_order, step_id),
+                ).fetchone()
+                if order_conflict is not None:
+                    raise PersistenceError(
+                        f"Step order {step_order} is already assigned to "
+                        f"step '{order_conflict[0]}'.",
+                        error_code="STEP_ORDER_CONFLICT",
+                    )
                 conn.execute(
                     """
                     INSERT INTO TASK_STEPS (
@@ -1430,7 +1443,7 @@ class SessionRepository:
                     (step_id,),
                 ).fetchone()
                 self._commit(conn, "upsert_routine_step")
-            except PersistenceError:
+            except (InvalidSessionTransitionError, PersistenceError, ValueError):
                 with suppress(Exception):
                     if conn.in_transaction:
                         conn.rollback()
@@ -1439,14 +1452,318 @@ class SessionRepository:
                 with suppress(Exception):
                     if conn.in_transaction:
                         conn.rollback()
+                msg = str(exc).lower()
+                if "check constraint failed" in msg:
+                    raise ValueError(f"Routine step violates schema bounds: {exc}") from exc
+                err_code = "DB_LOCKED" if ("locked" in msg or "busy" in msg) else "DB_WRITE_FAILED"
                 raise PersistenceError(
                     f"Failed to upsert routine step: {exc}",
-                    error_code="DB_WRITE_FAILED",
+                    error_code=err_code,
                 ) from exc
             finally:
                 conn.close()
         assert row is not None
         return self._row_to_step(row)
+
+    def delete_routine_step(
+        self,
+        *,
+        routine_id: str,
+        step_id: str,
+        actor_id: str = "system",
+        actor_role: Role = Role.ADMIN_PARENT,
+        source_ip: str = "127.0.0.1",
+    ) -> list[TaskStepRecord]:
+        """Delete an unreferenced routine step while strictly protecting historical evidence."""
+        clean_step_id = step_id.strip()
+        if not clean_step_id:
+            raise ValueError("step_id must be non-empty")
+        now_iso = _utc_iso(datetime.now(tz=UTC))
+        idem_key = build_transition_idempotency_key(
+            routine_id,
+            clean_step_id,
+            "ROUTINE_STEP_DELETE",
+            f"{now_iso}:{uuid4().hex}",
+        )
+        with self._writer_coordinator.acquire():
+            conn = self._open_conn(readonly=False)
+            try:
+                conn.execute("BEGIN IMMEDIATE;")
+                routine_exists = conn.execute(
+                    "SELECT 1 FROM ROUTINES WHERE id = ?;",
+                    (routine_id,),
+                ).fetchone()
+                if routine_exists is None:
+                    raise InvalidSessionTransitionError(f"Routine not found: {routine_id}")
+
+                existing = conn.execute(
+                    """
+                    SELECT id, step_order, title, verification_mode
+                    FROM TASK_STEPS
+                    WHERE routine_id = ? AND id = ?;
+                    """,
+                    (routine_id, clean_step_id),
+                ).fetchone()
+                if existing is None:
+                    raise InvalidSessionTransitionError(
+                        f"Routine step not found: {clean_step_id}"
+                    )
+
+                step_count_row = conn.execute(
+                    "SELECT count(*) FROM TASK_STEPS WHERE routine_id = ?;",
+                    (routine_id,),
+                ).fetchone()
+                if int(step_count_row[0]) <= 1 if step_count_row is not None else True:
+                    raise PersistenceError(
+                        "Cannot delete the last remaining step of a routine.",
+                        error_code="LAST_STEP_PROTECTED",
+                    )
+
+                has_step_history = conn.execute(
+                    "SELECT 1 FROM SESSION_STEP_STATES WHERE step_id = ? LIMIT 1;",
+                    (clean_step_id,),
+                ).fetchone()
+                has_session_ref = conn.execute(
+                    "SELECT 1 FROM SESSIONS WHERE current_step_id = ? LIMIT 1;",
+                    (clean_step_id,),
+                ).fetchone()
+                has_reminder_ref = conn.execute(
+                    "SELECT 1 FROM REMINDER_JOBS WHERE step_id = ? LIMIT 1;",
+                    (clean_step_id,),
+                ).fetchone()
+                if (
+                    has_step_history is not None
+                    or has_session_ref is not None
+                    or has_reminder_ref is not None
+                ):
+                    conn.execute(
+                        """
+                        INSERT INTO AUDIT_LOGS (
+                            event_id, transition_idempotency_key, timestamp_utc,
+                            actor_id, actor_role, source_ip, action, target_id,
+                            before_state_json, after_state_json, outcome
+                        ) VALUES (?, ?, ?, ?, ?, ?, 'ROUTINE_STEP_DELETE', ?, ?, ?, 'DENIED');
+                        """,
+                        (
+                            f"evt-{uuid4()}",
+                            idem_key,
+                            now_iso,
+                            actor_id,
+                            actor_role.value,
+                            source_ip,
+                            clean_step_id,
+                            json.dumps(
+                                {
+                                    "routine_id": routine_id,
+                                    "step_order": int(existing[1]),
+                                    "title": str(existing[2]),
+                                },
+                                sort_keys=True,
+                            ),
+                            json.dumps(
+                                {"reason": "step_has_historical_evidence"},
+                                sort_keys=True,
+                            ),
+                        ),
+                    )
+                    self._commit(conn, "delete_routine_step_denied")
+                    raise PersistenceError(
+                        "Cannot delete routine step because historical session or "
+                        "verification evidence references it.",
+                        error_code="STEP_HAS_HISTORICAL_EVIDENCE",
+                    )
+
+                conn.execute(
+                    "DELETE FROM TASK_STEPS WHERE routine_id = ? AND id = ?;",
+                    (routine_id, clean_step_id),
+                )
+                remaining_rows = conn.execute(
+                    """
+                    SELECT id FROM TASK_STEPS
+                    WHERE routine_id = ?
+                    ORDER BY step_order ASC, id ASC;
+                    """,
+                    (routine_id,),
+                ).fetchall()
+                conn.execute(
+                    "UPDATE TASK_STEPS SET step_order = step_order + 10000 WHERE routine_id = ?;",
+                    (routine_id,),
+                )
+                for idx, rem_row in enumerate(remaining_rows, start=1):
+                    conn.execute(
+                        "UPDATE TASK_STEPS SET step_order = ? WHERE id = ? AND routine_id = ?;",
+                        (idx, str(rem_row[0]), routine_id),
+                    )
+
+                conn.execute(
+                    """
+                    INSERT INTO AUDIT_LOGS (
+                        event_id, transition_idempotency_key, timestamp_utc,
+                        actor_id, actor_role, source_ip, action, target_id,
+                        before_state_json, after_state_json, outcome
+                    ) VALUES (?, ?, ?, ?, ?, ?, 'ROUTINE_STEP_DELETED', ?, ?, ?, 'OK');
+                    """,
+                    (
+                        f"evt-{uuid4()}",
+                        idem_key,
+                        now_iso,
+                        actor_id,
+                        actor_role.value,
+                        source_ip,
+                        clean_step_id,
+                        json.dumps(
+                            {
+                                "routine_id": routine_id,
+                                "step_order": int(existing[1]),
+                                "title": str(existing[2]),
+                                "verification_mode": str(existing[3]),
+                            },
+                            sort_keys=True,
+                        ),
+                        json.dumps(
+                            {"remaining_count": len(remaining_rows)},
+                            sort_keys=True,
+                        ),
+                    ),
+                )
+                updated_rows = conn.execute(
+                    """
+                    SELECT id, routine_id, step_order, title, prompt_template,
+                           verification_mode, is_blocking, reminder_interval_sec, max_reminders,
+                           sensor_id, expected_sensor_event, established_physical_fact
+                    FROM TASK_STEPS
+                    WHERE routine_id = ?
+                    ORDER BY step_order ASC;
+                    """,
+                    (routine_id,),
+                ).fetchall()
+                self._commit(conn, "delete_routine_step")
+                return [self._row_to_step(row) for row in updated_rows]
+            except (InvalidSessionTransitionError, PersistenceError, ValueError):
+                with suppress(Exception):
+                    if conn.in_transaction:
+                        conn.rollback()
+                raise
+            except Exception as exc:
+                with suppress(Exception):
+                    if conn.in_transaction:
+                        conn.rollback()
+                msg = str(exc).lower()
+                err_code = "DB_LOCKED" if ("locked" in msg or "busy" in msg) else "DB_WRITE_FAILED"
+                raise PersistenceError(
+                    f"Failed to delete routine step: {exc}",
+                    error_code=err_code,
+                ) from exc
+            finally:
+                conn.close()
+
+    def reorder_routine_steps(
+        self,
+        *,
+        routine_id: str,
+        step_ids: Sequence[str],
+        actor_id: str = "system",
+        actor_role: Role = Role.ADMIN_PARENT,
+        source_ip: str = "127.0.0.1",
+    ) -> list[TaskStepRecord]:
+        """Atomically reorder all TASK_STEPS in ``routine_id`` matching ``step_ids``."""
+        cleaned = [sid.strip() for sid in step_ids if sid.strip()]
+        if not cleaned or len(cleaned) != len(step_ids) or len(cleaned) != len(set(cleaned)):
+            raise ValueError("step_ids must contain unique non-empty routine step IDs.")
+
+        now_iso = _utc_iso(datetime.now(tz=UTC))
+        idem_key = build_transition_idempotency_key(
+            routine_id,
+            routine_id,
+            "ROUTINE_STEPS_REORDERED",
+            f"{now_iso}:{uuid4().hex}",
+        )
+        with self._writer_coordinator.acquire():
+            conn = self._open_conn(readonly=False)
+            try:
+                conn.execute("BEGIN IMMEDIATE;")
+                routine_exists = conn.execute(
+                    "SELECT 1 FROM ROUTINES WHERE id = ?;",
+                    (routine_id,),
+                ).fetchone()
+                if routine_exists is None:
+                    raise InvalidSessionTransitionError(f"Routine not found: {routine_id}")
+
+                existing_rows = conn.execute(
+                    """
+                    SELECT id, step_order
+                    FROM TASK_STEPS
+                    WHERE routine_id = ?
+                    ORDER BY step_order ASC;
+                    """,
+                    (routine_id,),
+                ).fetchall()
+                existing_ids = [str(r[0]) for r in existing_rows]
+                if set(cleaned) != set(existing_ids):
+                    raise ValueError(
+                        "step_ids must include every existing step ID in the routine exactly once."
+                    )
+
+                conn.execute(
+                    "UPDATE TASK_STEPS SET step_order = step_order + 10000 WHERE routine_id = ?;",
+                    (routine_id,),
+                )
+                for idx, sid in enumerate(cleaned, start=1):
+                    conn.execute(
+                        "UPDATE TASK_STEPS SET step_order = ? WHERE id = ? AND routine_id = ?;",
+                        (idx, sid, routine_id),
+                    )
+
+                conn.execute(
+                    """
+                    INSERT INTO AUDIT_LOGS (
+                        event_id, transition_idempotency_key, timestamp_utc,
+                        actor_id, actor_role, source_ip, action, target_id,
+                        before_state_json, after_state_json, outcome
+                    ) VALUES (?, ?, ?, ?, ?, ?, 'ROUTINE_STEPS_REORDERED', ?, ?, ?, 'OK');
+                    """,
+                    (
+                        f"evt-{uuid4()}",
+                        idem_key,
+                        now_iso,
+                        actor_id,
+                        actor_role.value,
+                        source_ip,
+                        routine_id,
+                        json.dumps({"step_ids": existing_ids}, sort_keys=True),
+                        json.dumps({"step_ids": cleaned}, sort_keys=True),
+                    ),
+                )
+                updated_rows = conn.execute(
+                    """
+                    SELECT id, routine_id, step_order, title, prompt_template,
+                           verification_mode, is_blocking, reminder_interval_sec, max_reminders,
+                           sensor_id, expected_sensor_event, established_physical_fact
+                    FROM TASK_STEPS
+                    WHERE routine_id = ?
+                    ORDER BY step_order ASC;
+                    """,
+                    (routine_id,),
+                ).fetchall()
+                self._commit(conn, "reorder_routine_steps")
+                return [self._row_to_step(row) for row in updated_rows]
+            except (InvalidSessionTransitionError, PersistenceError, ValueError):
+                with suppress(Exception):
+                    if conn.in_transaction:
+                        conn.rollback()
+                raise
+            except Exception as exc:
+                with suppress(Exception):
+                    if conn.in_transaction:
+                        conn.rollback()
+                msg = str(exc).lower()
+                err_code = "DB_LOCKED" if ("locked" in msg or "busy" in msg) else "DB_WRITE_FAILED"
+                raise PersistenceError(
+                    f"Failed to reorder routine steps: {exc}",
+                    error_code=err_code,
+                ) from exc
+            finally:
+                conn.close()
 
     def override_step_by_parent(
         self,
@@ -2005,3 +2322,493 @@ class SessionRepository:
             inserted=True,
             session_completed=session_completed,
         )
+
+    def create_routine(
+        self,
+        *,
+        routine_id: str,
+        name: str,
+        initial_step_title: str = "Put your shoes neatly on the rack",
+        initial_step_prompt: str = "Have you put your shoes neatly on the rack?",
+        child_id: str = "child-demo-1",
+        window_start_local: str = "14:00",
+        window_end_local: str = "19:00",
+        cutoff_local: str = "20:30",
+        actor_id: str = "system",
+        actor_role: Role = Role.ADMIN_PARENT,
+        source_ip: str = "127.0.0.1",
+    ) -> tuple[RoutineRecord, list[TaskStepRecord]]:
+        """Create a new household routine with one initial step and immutable audit record."""
+        clean_id = routine_id.strip()
+        clean_name = name.strip()
+        if not clean_id or not clean_name:
+            raise ValueError("routine_id and name must be non-empty")
+        step_title = initial_step_title.strip() or "Initial routine step"
+        step_prompt = initial_step_prompt.strip() or f"Have you completed {step_title.lower()}?"
+        step_id = f"step-{uuid4().hex[:10]}"
+        now_iso = _utc_iso(datetime.now(tz=UTC))
+        idem_key = build_transition_idempotency_key(
+            clean_id,
+            None,
+            "ROUTINE_CREATED",
+            f"{now_iso}:{uuid4().hex}",
+        )
+        with self._writer_coordinator.acquire():
+            conn = self._open_conn(readonly=False)
+            try:
+                conn.execute("BEGIN IMMEDIATE;")
+                dup = conn.execute(
+                    "SELECT 1 FROM ROUTINES WHERE id = ?;",
+                    (clean_id,),
+                ).fetchone()
+                if dup is not None:
+                    raise PersistenceError(
+                        f"Routine '{clean_id}' already exists.",
+                        error_code="ROUTINE_ALREADY_EXISTS",
+                    )
+                child_exists = conn.execute(
+                    "SELECT 1 FROM CHILDREN WHERE id = ?;",
+                    (child_id,),
+                ).fetchone()
+                if child_exists is None:
+                    conn.execute(
+                        """
+                        INSERT INTO CHILDREN (id, display_name, age_years, tts_rate, active)
+                        VALUES (?, 'Child', 8, 1.0, 1);
+                        """,
+                        (child_id,),
+                    )
+                conn.execute(
+                    """
+                    INSERT INTO ROUTINES (
+                        id, child_id, name, weekday_mask, window_start_local,
+                        window_end_local, cutoff_local, active
+                    ) VALUES (?, ?, ?, 127, ?, ?, ?, 1);
+                    """,
+                    (
+                        clean_id,
+                        child_id,
+                        clean_name,
+                        window_start_local,
+                        window_end_local,
+                        cutoff_local,
+                    ),
+                )
+                conn.execute(
+                    """
+                    INSERT INTO TASK_STEPS (
+                        id, routine_id, step_order, title, prompt_template,
+                        verification_mode, sensor_id, expected_sensor_event,
+                        established_physical_fact, is_blocking,
+                        reminder_interval_sec, max_reminders
+                    ) VALUES (?, ?, 1, ?, ?, 'CHILD_REPORTED', NULL, NULL, NULL, 0, 180, 3);
+                    """,
+                    (step_id, clean_id, step_title, step_prompt),
+                )
+                conn.execute(
+                    """
+                    INSERT INTO AUDIT_LOGS (
+                        event_id, transition_idempotency_key, timestamp_utc,
+                        actor_id, actor_role, source_ip, action, target_id,
+                        before_state_json, after_state_json, outcome
+                    ) VALUES (?, ?, ?, ?, ?, ?, 'ROUTINE_CREATED', ?, '{}', ?, 'OK');
+                    """,
+                    (
+                        f"evt-{uuid4()}",
+                        idem_key,
+                        now_iso,
+                        actor_id,
+                        actor_role.value,
+                        source_ip,
+                        clean_id,
+                        json.dumps({"name": clean_name, "active": True}, sort_keys=True),
+                    ),
+                )
+                r_row = conn.execute(
+                    """
+                    SELECT id, child_id, name, weekday_mask, window_start_local,
+                           window_end_local, cutoff_local, active
+                    FROM ROUTINES WHERE id = ?;
+                    """,
+                    (clean_id,),
+                ).fetchone()
+                s_rows = conn.execute(
+                    """
+                    SELECT id, routine_id, step_order, title, prompt_template,
+                           verification_mode, is_blocking, reminder_interval_sec,
+                           max_reminders, sensor_id, expected_sensor_event,
+                           established_physical_fact
+                    FROM TASK_STEPS WHERE routine_id = ? ORDER BY step_order ASC;
+                    """,
+                    (clean_id,),
+                ).fetchall()
+                self._commit(conn, "create_routine")
+            except (PersistenceError, ValueError):
+                with suppress(Exception):
+                    if conn.in_transaction:
+                        conn.rollback()
+                raise
+            except Exception as exc:
+                with suppress(Exception):
+                    if conn.in_transaction:
+                        conn.rollback()
+                raise PersistenceError(
+                    f"Failed to create routine: {exc}",
+                    error_code="DB_WRITE_FAILED",
+                ) from exc
+            finally:
+                conn.close()
+        assert r_row is not None
+        routine = RoutineRecord(
+            id=str(r_row[0]),
+            child_id=str(r_row[1]),
+            name=str(r_row[2]),
+            weekday_mask=int(r_row[3]),
+            window_start_local=str(r_row[4]),
+            window_end_local=str(r_row[5]),
+            cutoff_local=str(r_row[6]),
+            active=bool(int(r_row[7])),
+        )
+        return routine, [self._row_to_step(row) for row in s_rows]
+
+    def set_routine_active(
+        self,
+        *,
+        routine_id: str,
+        active: bool,
+        actor_id: str = "system",
+        actor_role: Role = Role.ADMIN_PARENT,
+        source_ip: str = "127.0.0.1",
+    ) -> RoutineRecord:
+        """Archive (`active=False`) or restore (`active=True`) a routine safely."""
+        clean_id = routine_id.strip()
+        if not clean_id:
+            raise ValueError("routine_id must be non-empty")
+        now_iso = _utc_iso(datetime.now(tz=UTC))
+        action_name = "ROUTINE_RESTORED" if active else "ROUTINE_ARCHIVED"
+        idem_key = build_transition_idempotency_key(
+            clean_id,
+            None,
+            action_name,
+            f"{now_iso}:{uuid4().hex}",
+        )
+        with self._writer_coordinator.acquire():
+            conn = self._open_conn(readonly=False)
+            try:
+                conn.execute("BEGIN IMMEDIATE;")
+                existing = conn.execute(
+                    """
+                    SELECT id, child_id, name, weekday_mask, window_start_local,
+                           window_end_local, cutoff_local, active
+                    FROM ROUTINES WHERE id = ?;
+                    """,
+                    (clean_id,),
+                ).fetchone()
+                if existing is None:
+                    raise InvalidSessionTransitionError(f"Routine not found: {clean_id}")
+                was_active = bool(int(existing[7]))
+                if not active and was_active:
+                    other_active = conn.execute(
+                        "SELECT count(*) FROM ROUTINES WHERE active = 1 AND id != ?;",
+                        (clean_id,),
+                    ).fetchone()
+                    if int(other_active[0]) < 1 if other_active is not None else True:
+                        raise PersistenceError(
+                            "Cannot archive the last active household routine.",
+                            error_code="LAST_ACTIVE_ROUTINE_PROTECTED",
+                        )
+                    open_session = conn.execute(
+                        """
+                        SELECT id FROM SESSIONS
+                        WHERE routine_id = ? AND ended_at_utc IS NULL
+                        LIMIT 1;
+                        """,
+                        (clean_id,),
+                    ).fetchone()
+                    if open_session is not None:
+                        raise PersistenceError(
+                            "Cannot archive a routine while an arrival session using it is open.",
+                            error_code="ACTIVE_SESSION_USING_ROUTINE",
+                        )
+                conn.execute(
+                    "UPDATE ROUTINES SET active = ? WHERE id = ?;",
+                    (1 if active else 0, clean_id),
+                )
+                conn.execute(
+                    """
+                    INSERT INTO AUDIT_LOGS (
+                        event_id, transition_idempotency_key, timestamp_utc,
+                        actor_id, actor_role, source_ip, action, target_id,
+                        before_state_json, after_state_json, outcome
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'OK');
+                    """,
+                    (
+                        f"evt-{uuid4()}",
+                        idem_key,
+                        now_iso,
+                        actor_id,
+                        actor_role.value,
+                        source_ip,
+                        action_name,
+                        clean_id,
+                        json.dumps({"active": was_active}, sort_keys=True),
+                        json.dumps({"active": active}, sort_keys=True),
+                    ),
+                )
+                updated = conn.execute(
+                    """
+                    SELECT id, child_id, name, weekday_mask, window_start_local,
+                           window_end_local, cutoff_local, active
+                    FROM ROUTINES WHERE id = ?;
+                    """,
+                    (clean_id,),
+                ).fetchone()
+                self._commit(conn, "set_routine_active")
+            except (InvalidSessionTransitionError, PersistenceError, ValueError):
+                with suppress(Exception):
+                    if conn.in_transaction:
+                        conn.rollback()
+                raise
+            except Exception as exc:
+                with suppress(Exception):
+                    if conn.in_transaction:
+                        conn.rollback()
+                raise PersistenceError(
+                    f"Failed updating routine archive state: {exc}",
+                    error_code="DB_WRITE_FAILED",
+                ) from exc
+            finally:
+                conn.close()
+        assert updated is not None
+        return RoutineRecord(
+            id=str(updated[0]),
+            child_id=str(updated[1]),
+            name=str(updated[2]),
+            weekday_mask=int(updated[3]),
+            window_start_local=str(updated[4]),
+            window_end_local=str(updated[5]),
+            cutoff_local=str(updated[6]),
+            active=bool(int(updated[7])),
+        )
+
+    def delete_routine(
+        self,
+        *,
+        routine_id: str,
+        actor_id: str = "system",
+        actor_role: Role = Role.ADMIN_PARENT,
+        source_ip: str = "127.0.0.1",
+    ) -> None:
+        """Delete an eligible unreferenced routine without harming historical evidence."""
+        clean_id = routine_id.strip()
+        if not clean_id:
+            raise ValueError("routine_id must be non-empty")
+        now_iso = _utc_iso(datetime.now(tz=UTC))
+        idem_key = build_transition_idempotency_key(
+            clean_id,
+            None,
+            "ROUTINE_DELETE",
+            f"{now_iso}:{uuid4().hex}",
+        )
+        with self._writer_coordinator.acquire():
+            conn = self._open_conn(readonly=False)
+            try:
+                conn.execute("BEGIN IMMEDIATE;")
+                existing = conn.execute(
+                    "SELECT id, name, active FROM ROUTINES WHERE id = ?;",
+                    (clean_id,),
+                ).fetchone()
+                if existing is None:
+                    raise InvalidSessionTransitionError(f"Routine not found: {clean_id}")
+                is_active = bool(int(existing[2]))
+                if is_active:
+                    other_active = conn.execute(
+                        "SELECT count(*) FROM ROUTINES WHERE active = 1 AND id != ?;",
+                        (clean_id,),
+                    ).fetchone()
+                    if int(other_active[0]) < 1 if other_active is not None else True:
+                        raise PersistenceError(
+                            "Cannot delete the last active household routine.",
+                            error_code="LAST_ACTIVE_ROUTINE_PROTECTED",
+                        )
+                has_sessions = conn.execute(
+                    "SELECT 1 FROM SESSIONS WHERE routine_id = ? LIMIT 1;",
+                    (clean_id,),
+                ).fetchone()
+                has_reminders = conn.execute(
+                    """
+                    SELECT 1 FROM REMINDER_JOBS AS rj
+                    JOIN TASK_STEPS AS ts ON ts.id = rj.step_id
+                    WHERE ts.routine_id = ?
+                    LIMIT 1;
+                    """,
+                    (clean_id,),
+                ).fetchone()
+                if has_sessions is not None or has_reminders is not None:
+                    conn.execute(
+                        """
+                        INSERT INTO AUDIT_LOGS (
+                            event_id, transition_idempotency_key, timestamp_utc,
+                            actor_id, actor_role, source_ip, action, target_id,
+                            before_state_json, after_state_json, outcome
+                        ) VALUES (?, ?, ?, ?, ?, ?, 'ROUTINE_DELETE', ?, ?, ?, 'DENIED');
+                        """,
+                        (
+                            f"evt-{uuid4()}",
+                            idem_key,
+                            now_iso,
+                            actor_id,
+                            actor_role.value,
+                            source_ip,
+                            clean_id,
+                            json.dumps({"routine_id": clean_id}, sort_keys=True),
+                            json.dumps({"reason": "historical_evidence_present"}, sort_keys=True),
+                        ),
+                    )
+                    self._commit(conn, "delete_routine_denied")
+                    raise PersistenceError(
+                        "Routine has historical session or safety evidence and cannot be deleted. "
+                        "Archive the routine instead to preserve historical records.",
+                        error_code="ROUTINE_HAS_HISTORICAL_EVIDENCE",
+                    )
+
+                conn.execute("DELETE FROM ROUTINES WHERE id = ?;", (clean_id,))
+                conn.execute(
+                    """
+                    INSERT INTO AUDIT_LOGS (
+                        event_id, transition_idempotency_key, timestamp_utc,
+                        actor_id, actor_role, source_ip, action, target_id,
+                        before_state_json, after_state_json, outcome
+                    ) VALUES (?, ?, ?, ?, ?, ?, 'ROUTINE_DELETED', ?, ?, '{}', 'OK');
+                    """,
+                    (
+                        f"evt-{uuid4()}",
+                        idem_key,
+                        now_iso,
+                        actor_id,
+                        actor_role.value,
+                        source_ip,
+                        clean_id,
+                        json.dumps({"name": str(existing[1])}, sort_keys=True),
+                    ),
+                )
+                self._commit(conn, "delete_routine")
+            except (InvalidSessionTransitionError, PersistenceError, ValueError):
+                with suppress(Exception):
+                    if conn.in_transaction:
+                        conn.rollback()
+                raise
+            except Exception as exc:
+                with suppress(Exception):
+                    if conn.in_transaction:
+                        conn.rollback()
+                raise PersistenceError(
+                    f"Failed deleting routine: {exc}",
+                    error_code="DB_WRITE_FAILED",
+                ) from exc
+            finally:
+                conn.close()
+
+    def list_session_history(self, *, limit: int = 50) -> list[dict[str, Any]]:
+        """Return read-only session history preserving audit and safety provenance."""
+        conn = self._open_conn(readonly=True)
+        try:
+            rows = conn.execute(
+                """
+                SELECT s.id, s.routine_id, COALESCE(r.name, s.routine_id), s.arrival_status,
+                       s.fsm_state, s.started_at_utc, s.ended_at_utc,
+                       (SELECT count(*) FROM SESSION_STEP_STATES AS st WHERE st.session_id = s.id),
+                       (SELECT count(*) FROM SESSION_EVENTS AS se WHERE se.session_id = s.id)
+                FROM SESSIONS AS s
+                LEFT JOIN ROUTINES AS r ON r.id = s.routine_id
+                ORDER BY s.started_at_utc DESC
+                LIMIT ?;
+                """,
+                (max(1, min(limit, 200)),),
+            ).fetchall()
+            return [
+                {
+                    "session_id": str(row[0]),
+                    "routine_id": str(row[1]),
+                    "routine_name": str(row[2]),
+                    "arrival_status": str(row[3]),
+                    "fsm_state": str(row[4]),
+                    "started_at_utc": str(row[5]),
+                    "ended_at_utc": str(row[6]) if row[6] is not None else None,
+                    "completed_step_count": int(row[7]),
+                    "session_event_count": int(row[8]),
+                    "protected_by_audit_history": True,
+                }
+                for row in rows
+            ]
+        finally:
+            conn.close()
+
+    def get_data_privacy_overview(self) -> dict[str, Any]:
+        """Return non-sensitive storage, encryption, and retention metadata for Settings."""
+        conn = self._open_conn(readonly=True)
+        try:
+            active_routines = int(
+                conn.execute("SELECT count(*) FROM ROUTINES WHERE active = 1;").fetchone()[0]  # type: ignore[index]
+            )
+            archived_routines = int(
+                conn.execute("SELECT count(*) FROM ROUTINES WHERE active = 0;").fetchone()[0]  # type: ignore[index]
+            )
+            session_count = int(conn.execute("SELECT count(*) FROM SESSIONS;").fetchone()[0])  # type: ignore[index]
+            audit_count = int(conn.execute("SELECT count(*) FROM AUDIT_LOGS;").fetchone()[0])  # type: ignore[index]
+            active_accounts = int(
+                conn.execute("SELECT count(*) FROM PARENT_ACCOUNTS WHERE active = 1;").fetchone()[0]  # type: ignore[index]
+            )
+            policy_row = conn.execute(
+                "SELECT value_json FROM SYSTEM_STATE WHERE key = 'privacy_policy';"
+            ).fetchone()
+            policy_data: dict[str, Any] = (
+                json.loads(str(policy_row[0])) if policy_row is not None else {}
+            )
+            return {
+                "counts": {
+                    "active_routines": active_routines,
+                    "archived_routines": archived_routines,
+                    "sessions_preserved": session_count,
+                    "immutable_audit_events": audit_count,
+                    "active_accounts": active_accounts,
+                },
+                "zero_transcript_mode": bool(policy_data.get("zero_transcript_mode", True)),
+                "transcript_ttl_days": int(policy_data.get("transcript_ttl_days", 0)),
+                "encryption": "SQLCipher AES-256 encrypted local database (0700 directory)",
+                "demo_separation": (
+                    "Experience Centre demos use a disposable ephemeral SQLCipher temp directory "
+                    "and never alter household records."
+                ),
+                "never_logged_or_retained": [
+                    "Raw child audio recordings and PCM buffers",
+                    "Voice transcripts in Zero-Transcript Privacy Mode",
+                    "Account passwords, Argon2id hashes, TOTP secrets, tokens, and DB keys",
+                ],
+                "stored_categories": [
+                    {
+                        "category": "Arrival & Routine State",
+                        "purpose": "Track active/completed arrival status and step provenance",
+                        "deletable": (
+                            "Historical sessions are preserved; unused steps/routines "
+                            "can be deleted safely"
+                        ),
+                    },
+                    {
+                        "category": "Immutable Safety & Audit Trail",
+                        "purpose": "Preserve tamper-evident safety, emergency, and access logs",
+                        "deletable": (
+                            "Protected by SQLCipher append-only triggers (read-only)"
+                        ),
+                    },
+                    {
+                        "category": "Parent & Caregiver Accounts",
+                        "purpose": "Enforce local RBAC permissions and two-factor auth",
+                        "deletable": (
+                            "Caregiver access can be soft-deactivated while keeping history"
+                        ),
+                    },
+                ],
+            }
+        finally:
+            conn.close()

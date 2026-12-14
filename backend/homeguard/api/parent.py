@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from typing import Annotated, Any, Literal
 
@@ -14,6 +15,7 @@ from homeguard.domain.enums import (
     ArrivalStatus,
     FsmState,
     MicState,
+    Role,
     VerificationStatus,
 )
 from homeguard.orchestrator import (
@@ -30,6 +32,8 @@ from homeguard.persistence import (
     PersistenceError,
     SessionRepository,
     check_storage_healthy,
+    open_encrypted_connection,
+    scrub_expired_transcripts,
 )
 from homeguard.safety import (
     SafetyAuthorizationError,
@@ -37,6 +41,7 @@ from homeguard.safety import (
     SafetyTransitionError,
 )
 from homeguard.security.dependencies import (
+    get_session_store,
     require_authenticated_session,
     require_permission,
 )
@@ -54,6 +59,7 @@ _PERM_CLEAR_EMERGENCY = require_permission(PermissionDomain.CLEAR_EMERGENCY, mut
 _PERM_ROUTINE_MODIFY = require_permission(PermissionDomain.ROUTINE_MODIFY, mutate=True)
 _PERM_BACKUP_RECOVERY = require_permission(PermissionDomain.BACKUP_AND_RECOVERY, mutate=True)
 _PERM_AUDIT_READ = require_permission(PermissionDomain.ACCOUNT_AND_SECURITY, mutate=False)
+_PERM_ACCOUNT_WRITE = require_permission(PermissionDomain.ACCOUNT_AND_SECURITY, mutate=True)
 
 _DEP_CONFIRM_ARRIVAL = Annotated[AuthSession, Depends(_PERM_CONFIRM_ARRIVAL)]
 _DEP_STEP_OVERRIDE = Annotated[AuthSession, Depends(_PERM_STEP_OVERRIDE)]
@@ -63,6 +69,7 @@ _DEP_CLEAR_EMERGENCY = Annotated[AuthSession, Depends(_PERM_CLEAR_EMERGENCY)]
 _DEP_ROUTINE_MODIFY = Annotated[AuthSession, Depends(_PERM_ROUTINE_MODIFY)]
 _DEP_BACKUP_RECOVERY = Annotated[AuthSession, Depends(_PERM_BACKUP_RECOVERY)]
 _DEP_AUDIT_READ = Annotated[AuthSession, Depends(_PERM_AUDIT_READ)]
+_DEP_ACCOUNT_WRITE = Annotated[AuthSession, Depends(_PERM_ACCOUNT_WRITE)]
 
 
 def _client_ip(request: Request) -> str:
@@ -151,10 +158,42 @@ class UpsertRoutineStepRequest(BaseModel):
         return self
 
 
+class ReorderRoutineStepsRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    step_ids: list[str] = Field(min_length=1, max_length=50)
+
+
 class ClearEmergencyRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     origin_key: str | None = Field(default=None, max_length=128)
+
+
+class CreateRoutineRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    routine_id: str = Field(min_length=2, max_length=64)
+    name: str = Field(min_length=2, max_length=120)
+    initial_step_title: str = Field(
+        default="Put your shoes neatly on the rack",
+        min_length=2,
+        max_length=120,
+    )
+    initial_step_prompt: str = Field(
+        default="Have you put your shoes neatly on the rack?",
+        min_length=2,
+        max_length=500,
+    )
+
+
+class HouseholdCleanupRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    confirm_phrase: str = Field(min_length=1, max_length=128)
+    deactivate_caregivers: bool = False
+    archive_unused_routines: bool = False
+    scrub_expired_transcripts: bool = False
 
 
 class ActiveStepView(BaseModel):
@@ -218,11 +257,13 @@ async def get_active_session_snapshot(
 
     if session_id is not None and routine_id is not None:
         try:
-            task_steps = session_repo.get_routine_steps(routine_id)
-            states = {
-                st.step_id: st
-                for st in session_repo.get_session_step_states(session_id)
-            }
+            task_steps, step_states = await asyncio.to_thread(
+                lambda: (
+                    session_repo.get_routine_steps(routine_id),
+                    session_repo.get_session_step_states(session_id),
+                )
+            )
+            states = {st.step_id: st for st in step_states}
             for step in task_steps:
                 st = states.get(step.id)
                 steps_view.append(
@@ -266,7 +307,7 @@ async def get_active_session_snapshot(
     door_repo = getattr(request.app.state, "door_repository", None)
     if isinstance(door_repo, DoorEventRepository):
         try:
-            ev = door_repo.get_latest_door_event()
+            ev = await asyncio.to_thread(door_repo.get_latest_door_event)
             if ev is not None:
                 latest_door = {
                     "event_id": ev.id,
@@ -384,7 +425,8 @@ async def override_step(
     repo = _get_session_repo(request)
     bus = get_event_bus(request)
     try:
-        res = repo.override_step_by_parent(
+        res = await asyncio.to_thread(
+            repo.override_step_by_parent,
             session_id=session_id,
             step_id=step_id,
             verification_status=VerificationStatus(payload.verification_status),
@@ -455,7 +497,8 @@ async def pause_session(
     repo = _get_session_repo(request)
     bus = get_event_bus(request)
     try:
-        updated = repo.set_parent_paused(
+        updated = await asyncio.to_thread(
+            repo.set_parent_paused,
             session_id=session_id,
             paused=True,
             actor_id=session.account_id,
@@ -508,7 +551,8 @@ async def resume_session(
     repo = _get_session_repo(request)
     bus = get_event_bus(request)
     try:
-        updated = repo.set_parent_paused(
+        updated = await asyncio.to_thread(
+            repo.set_parent_paused,
             session_id=session_id,
             paused=False,
             actor_id=session.account_id,
@@ -633,7 +677,7 @@ async def list_routines(
     """List routines and ordered TASK_STEPS with sensor verification mappings."""
     repo = _get_session_repo(request)
     try:
-        routines = repo.list_routines()
+        routines = await asyncio.to_thread(repo.list_routines)
     except PersistenceError as exc:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -669,6 +713,151 @@ async def list_routines(
     ]
 
 
+@router.post("/routines")
+async def create_routine(
+    payload: CreateRoutineRequest,
+    request: Request,
+    session: _DEP_ROUTINE_MODIFY,
+) -> dict[str, Any]:
+    """Create a new household routine with one initial step (ADMIN_PARENT)."""
+    repo = _get_session_repo(request)
+    try:
+        routine, steps = await asyncio.to_thread(
+            repo.create_routine,
+            routine_id=payload.routine_id,
+            name=payload.name,
+            initial_step_title=payload.initial_step_title,
+            initial_step_prompt=payload.initial_step_prompt,
+            actor_id=session.account_id,
+            actor_role=session.role,
+            source_ip=_client_ip(request),
+        )
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=str(exc),
+        ) from exc
+    except PersistenceError as exc:
+        if exc.error_code == "ROUTINE_ALREADY_EXISTS":
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=f"Storage error: {exc.error_code}",
+        ) from exc
+    return {
+        "id": routine.id,
+        "child_id": routine.child_id,
+        "name": routine.name,
+        "window_start_local": routine.window_start_local,
+        "window_end_local": routine.window_end_local,
+        "cutoff_local": routine.cutoff_local,
+        "active": routine.active,
+        "steps": [
+            {
+                "id": st.id,
+                "step_order": st.step_order,
+                "title": st.title,
+                "prompt_template": st.prompt_template,
+                "verification_mode": st.verification_mode.value,
+                "is_blocking": st.is_blocking,
+                "reminder_interval_sec": st.reminder_interval_sec,
+                "max_reminders": st.max_reminders,
+                "sensor_id": st.sensor_id,
+                "expected_sensor_event": st.expected_sensor_event,
+                "established_physical_fact": st.established_physical_fact,
+            }
+            for st in steps
+        ],
+    }
+
+
+@router.post("/routines/{routine_id}/archive")
+async def archive_routine(
+    routine_id: str,
+    request: Request,
+    session: _DEP_ROUTINE_MODIFY,
+) -> dict[str, Any]:
+    """Soft-archive a household routine while preserving historical session evidence."""
+    repo = _get_session_repo(request)
+    try:
+        routine = await asyncio.to_thread(
+            repo.set_routine_active,
+            routine_id=routine_id,
+            active=False,
+            actor_id=session.account_id,
+            actor_role=session.role,
+            source_ip=_client_ip(request),
+        )
+    except InvalidSessionTransitionError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except PersistenceError as exc:
+        if exc.error_code in {"LAST_ACTIVE_ROUTINE_PROTECTED", "ACTIVE_SESSION_USING_ROUTINE"}:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=f"Storage error: {exc.error_code}",
+        ) from exc
+    return {"id": routine.id, "name": routine.name, "active": routine.active}
+
+
+@router.post("/routines/{routine_id}/unarchive")
+async def unarchive_routine(
+    routine_id: str,
+    request: Request,
+    session: _DEP_ROUTINE_MODIFY,
+) -> dict[str, Any]:
+    """Restore an archived household routine to active status."""
+    repo = _get_session_repo(request)
+    try:
+        routine = await asyncio.to_thread(
+            repo.set_routine_active,
+            routine_id=routine_id,
+            active=True,
+            actor_id=session.account_id,
+            actor_role=session.role,
+            source_ip=_client_ip(request),
+        )
+    except InvalidSessionTransitionError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except PersistenceError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=f"Storage error: {exc.error_code}",
+        ) from exc
+    return {"id": routine.id, "name": routine.name, "active": routine.active}
+
+
+@router.delete("/routines/{routine_id}")
+async def delete_routine(
+    routine_id: str,
+    request: Request,
+    session: _DEP_ROUTINE_MODIFY,
+) -> dict[str, Any]:
+    """Delete an unreferenced routine cleanly while protecting historical session evidence."""
+    repo = _get_session_repo(request)
+    try:
+        await asyncio.to_thread(
+            repo.delete_routine,
+            routine_id=routine_id,
+            actor_id=session.account_id,
+            actor_role=session.role,
+            source_ip=_client_ip(request),
+        )
+    except InvalidSessionTransitionError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except PersistenceError as exc:
+        if exc.error_code in {
+            "LAST_ACTIVE_ROUTINE_PROTECTED",
+            "ROUTINE_HAS_HISTORICAL_EVIDENCE",
+        }:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=f"Storage error: {exc.error_code}",
+        ) from exc
+    return {"deleted_routine_id": routine_id, "deleted": True}
+
+
 @router.post("/routines/{routine_id}/steps")
 async def upsert_routine_step(
     routine_id: str,
@@ -679,7 +868,8 @@ async def upsert_routine_step(
     """Create or update a routine step while enforcing strict SENSOR_VERIFIED mappings."""
     repo = _get_session_repo(request)
     try:
-        step = repo.upsert_routine_step(
+        step = await asyncio.to_thread(
+            repo.upsert_routine_step,
             routine_id=routine_id,
             step_id=payload.step_id,
             step_order=payload.step_order,
@@ -704,6 +894,8 @@ async def upsert_routine_step(
             detail=str(exc),
         ) from exc
     except PersistenceError as exc:
+        if exc.error_code == "STEP_ORDER_CONFLICT":
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail=f"Storage error: {exc.error_code}",
@@ -721,6 +913,99 @@ async def upsert_routine_step(
     }
 
 
+@router.delete("/routines/{routine_id}/steps/{step_id}")
+async def delete_routine_step(
+    routine_id: str,
+    step_id: str,
+    request: Request,
+    session: _DEP_ROUTINE_MODIFY,
+) -> dict[str, Any]:
+    """Delete an unreferenced routine step without erasing historical evidence."""
+    repo = _get_session_repo(request)
+    try:
+        steps = await asyncio.to_thread(
+            repo.delete_routine_step,
+            routine_id=routine_id,
+            step_id=step_id,
+            actor_id=session.account_id,
+            actor_role=session.role,
+            source_ip=_client_ip(request),
+        )
+    except InvalidSessionTransitionError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=str(exc),
+        ) from exc
+    except PersistenceError as exc:
+        if exc.error_code in {"LAST_STEP_PROTECTED", "STEP_HAS_HISTORICAL_EVIDENCE"}:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=f"Storage error: {exc.error_code}",
+        ) from exc
+
+    return {
+        "routine_id": routine_id,
+        "deleted_step_id": step_id,
+        "steps": [
+            {
+                "id": step.id,
+                "step_order": step.step_order,
+                "title": step.title,
+                "verification_mode": step.verification_mode.value,
+            }
+            for step in steps
+        ],
+    }
+
+
+@router.post("/routines/{routine_id}/steps/reorder")
+async def reorder_routine_steps(
+    routine_id: str,
+    payload: ReorderRoutineStepsRequest,
+    request: Request,
+    session: _DEP_ROUTINE_MODIFY,
+) -> dict[str, Any]:
+    """Atomically reorder steps in a household routine."""
+    repo = _get_session_repo(request)
+    try:
+        steps = await asyncio.to_thread(
+            repo.reorder_routine_steps,
+            routine_id=routine_id,
+            step_ids=payload.step_ids,
+            actor_id=session.account_id,
+            actor_role=session.role,
+            source_ip=_client_ip(request),
+        )
+    except InvalidSessionTransitionError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=str(exc),
+        ) from exc
+    except PersistenceError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=f"Storage error: {exc.error_code}",
+        ) from exc
+
+    return {
+        "routine_id": routine_id,
+        "steps": [
+            {
+                "id": step.id,
+                "step_order": step.step_order,
+                "title": step.title,
+                "verification_mode": step.verification_mode.value,
+            }
+            for step in steps
+        ],
+    }
+
+
 @router.post("/backups/export")
 async def export_backup(
     request: Request,
@@ -735,17 +1020,21 @@ async def export_backup(
         )
     auth_repo = _get_auth_repo(request)
     try:
-        artifact = backup_service.create_backup()
-        auth_repo.append_audit_log(
-            actor_id=session.account_id,
-            actor_role=session.role,
-            source_ip=_client_ip(request),
-            action="BACKUP_EXPORTED",
-            target_id=artifact.backup_id,
-            before_state={},
-            after_state={"scrubbed_rows": artifact.scrub_result.scrubbed_rows},
-            outcome="OK",
-        )
+        def _run_export() -> Any:
+            art = backup_service.create_backup()
+            auth_repo.append_audit_log(
+                actor_id=session.account_id,
+                actor_role=session.role,
+                source_ip=_client_ip(request),
+                action="BACKUP_EXPORTED",
+                target_id=art.backup_id,
+                before_state={},
+                after_state={"scrubbed_rows": art.scrub_result.scrubbed_rows},
+                outcome="OK",
+            )
+            return art
+
+        artifact = await asyncio.to_thread(_run_export)
     except PersistenceError as exc:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -771,7 +1060,13 @@ async def list_audit_logs(
 ) -> list[dict[str, Any]]:
     """Return immutable parent/system AUDIT_LOGS entries (ADMIN_PARENT + <=5m step-up)."""
     repo = _get_auth_repo(request)
-    records = repo.list_audit_logs(limit=limit)
+    try:
+        records = await asyncio.to_thread(repo.list_audit_logs, limit=limit)
+    except PersistenceError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=f"Storage unavailable: {exc.error_code}",
+        ) from exc
     return [
         {
             "event_id": r.event_id,
@@ -834,7 +1129,8 @@ async def authorize_operational_recovery(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="Storage health subsystems not initialized.",
         )
-    probe = check_storage_healthy(
+    probe = await asyncio.to_thread(
+        check_storage_healthy,
         db_path,
         key_provider.get_primary_dek(),
         writer_lock=writer,
@@ -850,4 +1146,158 @@ async def authorize_operational_recovery(
         "recovery_gate_state": "SESSION_RECONCILIATION_COMPLETE",
         "closed_sessions": 0,
         "cancelled_reminders": 0,
+    }
+
+
+@router.get("/sessions")
+async def list_sessions_history(
+    request: Request,
+    _session: AuthSession = Depends(require_authenticated_session),  # noqa: B008
+    limit: int = Query(default=50, ge=1, le=200),
+) -> list[dict[str, Any]]:
+    """Return read-only completed and active session history with protection metadata."""
+    repo = _get_session_repo(request)
+    try:
+        return await asyncio.to_thread(repo.list_session_history, limit=limit)
+    except PersistenceError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=f"Storage unavailable: {exc.error_code}",
+        ) from exc
+
+
+@router.get("/privacy/overview")
+async def get_privacy_overview(
+    request: Request,
+    _session: AuthSession = Depends(require_authenticated_session),  # noqa: B008
+) -> dict[str, Any]:
+    """Return Data & Privacy Centre transparency disclosures and non-sensitive counts."""
+    repo = _get_session_repo(request)
+    try:
+        return await asyncio.to_thread(repo.get_data_privacy_overview)
+    except PersistenceError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=f"Storage unavailable: {exc.error_code}",
+        ) from exc
+
+
+@router.post("/privacy/household-cleanup")
+async def execute_household_governance_cleanup(
+    payload: HouseholdCleanupRequest,
+    request: Request,
+    session: _DEP_ACCOUNT_WRITE,
+) -> dict[str, Any]:
+    """Controlled household data governance action (ADMIN_PARENT + step-up + typed confirm).
+
+    Preserves immutable AUDIT_LOGS, historical SESSIONS/SAFETY records, and active ADMIN_PARENT.
+    """
+    if session.role != Role.ADMIN_PARENT:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only an active administrator parent can perform household governance cleanup.",
+        )
+    if payload.confirm_phrase.strip().upper() != "CONFIRM HOUSEHOLD CLEANUP":
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="Type 'CONFIRM HOUSEHOLD CLEANUP' explicitly to authorize cleanup.",
+        )
+    if not (
+        payload.deactivate_caregivers
+        or payload.archive_unused_routines
+        or payload.scrub_expired_transcripts
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="Select at least one governance action.",
+        )
+
+    auth_repo = _get_auth_repo(request)
+    session_repo = _get_session_repo(request)
+    session_store = get_session_store(request)
+    pending_store = getattr(request.app.state, "pending_totp_store", None)
+    client_ip = _client_ip(request)
+
+    deactivated_caregivers: list[str] = []
+    revoked_sessions = 0
+    if payload.deactivate_caregivers:
+        accounts = await asyncio.to_thread(auth_repo.list_accounts, include_inactive=False)
+        for acct in accounts:
+            if acct.role == Role.CAREGIVER and acct.id != session.account_id:
+                await asyncio.to_thread(
+                    auth_repo.deactivate_account,
+                    target_account_id=acct.id,
+                    actor_id=session.account_id,
+                    actor_role=session.role,
+                    source_ip=client_ip,
+                )
+                revoked_sessions += session_store.revoke_account_sessions(acct.id)
+                if pending_store is not None and hasattr(pending_store, "discard"):
+                    pending_store.discard(acct.id)
+                deactivated_caregivers.append(acct.username)
+
+    archived_routines: list[str] = []
+    if payload.archive_unused_routines:
+        routines = await asyncio.to_thread(session_repo.list_routines)
+        active_routines = [r for r, _ in routines if r.active]
+        for routine, _steps in routines:
+            if (
+                routine.active
+                and routine.id != "routine-demo-arrival"
+                and len(active_routines) - len(archived_routines) > 1
+            ):
+                try:
+                    await asyncio.to_thread(
+                        session_repo.set_routine_active,
+                        routine_id=routine.id,
+                        active=False,
+                        actor_id=session.account_id,
+                        actor_role=session.role,
+                        source_ip=client_ip,
+                    )
+                    archived_routines.append(routine.id)
+                except PersistenceError:
+                    continue
+
+    scrubbed_rows = 0
+    if payload.scrub_expired_transcripts:
+        db_path = getattr(request.app.state, "db_path", None)
+        key_provider = getattr(request.app.state, "key_provider", None)
+        writer = getattr(request.app.state, "writer_coordinator", None)
+        if db_path is not None and key_provider is not None:
+            def _run_scrub() -> int:
+                conn = open_encrypted_connection(db_path, key_provider.get_primary_dek())
+                try:
+                    return scrub_expired_transcripts(conn, writer_lock=writer).scrubbed_rows
+                finally:
+                    conn.close()
+
+            scrubbed_rows = await asyncio.to_thread(_run_scrub)
+
+    await asyncio.to_thread(
+        auth_repo.append_audit_log,
+        actor_id=session.account_id,
+        actor_role=session.role,
+        source_ip=client_ip,
+        action="HOUSEHOLD_DATA_GOVERNANCE",
+        target_id="household",
+        before_state={},
+        after_state={
+            "deactivated_caregivers_count": len(deactivated_caregivers),
+            "archived_routines_count": len(archived_routines),
+            "scrubbed_rows": scrubbed_rows,
+        },
+        outcome="OK",
+    )
+    return {
+        "status": "completed",
+        "deactivated_caregivers": deactivated_caregivers,
+        "revoked_sessions": revoked_sessions,
+        "archived_routines": archived_routines,
+        "scrubbed_expired_transcript_rows": scrubbed_rows,
+        "preserved": [
+            "Immutable AUDIT_LOGS trail",
+            "Completed session and safety evidence",
+            "Current ADMIN_PARENT account",
+        ],
     }

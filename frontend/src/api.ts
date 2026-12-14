@@ -4,13 +4,19 @@ import type {
   AuditLogSummary,
   DashboardSnapshot,
   DoorStateResponse,
+  ExperienceArchitectureResponse,
+  ExperienceDemoState,
+  GuideResponse,
+  HouseholdCleanupResponse,
   ParentAuthSession,
   PendingTotpSetup,
+  PrivacyOverviewResponse,
   ReadinessResponse,
   RemoveAccountResponse,
   Role,
   RoutineDefinition,
   SafetyStateResponse,
+  SessionHistoryItem,
   SessionStatusResponse,
   VerificationStatus,
 } from "./types.ts";
@@ -113,6 +119,13 @@ export class HomeguardDemoApiClient {
         active_session: false,
         reset_cooldown: true,
       }),
+    });
+  }
+
+  async sendDoorHeartbeat(): Promise<unknown> {
+    return this.requestJson("/dev/simulator/door/heartbeat", {
+      method: "POST",
+      body: JSON.stringify({}),
     });
   }
 
@@ -422,6 +435,22 @@ export class HomeguardParentApiClient {
     );
   }
 
+  async deleteRoutineStep(routineId: string, stepId: string): Promise<unknown> {
+    return this.requestJson(
+      `/api/v1/routines/${encodeURIComponent(routineId)}/steps/${encodeURIComponent(stepId)}`,
+      { method: "DELETE" },
+      true,
+    );
+  }
+
+  async reorderRoutineSteps(routineId: string, stepIds: string[]): Promise<unknown> {
+    return this.requestJson(
+      `/api/v1/routines/${encodeURIComponent(routineId)}/steps/reorder`,
+      { method: "POST", body: JSON.stringify({ step_ids: stepIds }) },
+      true,
+    );
+  }
+
   async exportBackup(): Promise<{ backup_id: string; scrubbed_rows: number }> {
     return this.requestJson("/api/v1/backups/export", { method: "POST" }, true);
   }
@@ -556,5 +585,95 @@ export class HomeguardParentApiClient {
     cancelled_reminders: number;
   }> {
     return this.requestJson("/api/v1/recovery/authorize", { method: "POST" }, true);
+  }
+
+  async createRoutine(payload: {
+    routine_id: string;
+    name: string;
+    initial_step_title?: string;
+    initial_step_prompt?: string;
+  }): Promise<RoutineDefinition> {
+    return this.requestJson<RoutineDefinition>(
+      "/api/v1/routines",
+      { method: "POST", body: JSON.stringify(payload) },
+      true,
+    );
+  }
+
+  async archiveRoutine(routineId: string): Promise<{ id: string; name: string; active: boolean }> {
+    return this.requestJson(
+      `/api/v1/routines/${encodeURIComponent(routineId)}/archive`,
+      { method: "POST" },
+      true,
+    );
+  }
+
+  async unarchiveRoutine(routineId: string): Promise<{ id: string; name: string; active: boolean }> {
+    return this.requestJson(
+      `/api/v1/routines/${encodeURIComponent(routineId)}/unarchive`,
+      { method: "POST" },
+      true,
+    );
+  }
+
+  async deleteRoutine(routineId: string): Promise<{ deleted_routine_id: string; deleted: boolean }> {
+    return this.requestJson(
+      `/api/v1/routines/${encodeURIComponent(routineId)}`,
+      { method: "DELETE" },
+      true,
+    );
+  }
+
+  async getSessionsHistory(limit = 50): Promise<SessionHistoryItem[]> {
+    return this.requestJson<SessionHistoryItem[]>(`/api/v1/sessions?limit=${limit}`);
+  }
+
+  async getPrivacyOverview(): Promise<PrivacyOverviewResponse> {
+    return this.requestJson<PrivacyOverviewResponse>("/api/v1/privacy/overview");
+  }
+
+  async executeHouseholdCleanup(payload: {
+    confirm_phrase: string;
+    deactivate_caregivers: boolean;
+    archive_unused_routines: boolean;
+    scrub_expired_transcripts: boolean;
+  }): Promise<HouseholdCleanupResponse> {
+    return this.requestJson<HouseholdCleanupResponse>(
+      "/api/v1/privacy/household-cleanup",
+      { method: "POST", body: JSON.stringify(payload) },
+      true,
+    );
+  }
+
+  async getExperienceDemo(): Promise<ExperienceDemoState> {
+    return this.requestJson<ExperienceDemoState>("/api/v1/experience/demo");
+  }
+
+  async runExperienceDemoAction(action: string, utterance?: string): Promise<ExperienceDemoState> {
+    return this.requestJson<ExperienceDemoState>(
+      "/api/v1/experience/demo/action",
+      {
+        method: "POST",
+        body: JSON.stringify(utterance ? { action, utterance } : { action }),
+      },
+      true,
+    );
+  }
+
+  async getExperienceArchitecture(): Promise<ExperienceArchitectureResponse> {
+    return this.requestJson<ExperienceArchitectureResponse>("/api/v1/experience/architecture");
+  }
+
+  async askHomeguardGuide(payload: {
+    question: string;
+    section: string;
+    skill_level: "beginner" | "technical";
+    presentation_mode?: boolean;
+  }): Promise<GuideResponse> {
+    return this.requestJson<GuideResponse>(
+      "/api/v1/guide/ask",
+      { method: "POST", body: JSON.stringify(payload) },
+      true,
+    );
   }
 }
