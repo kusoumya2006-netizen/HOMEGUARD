@@ -9,6 +9,8 @@ HOMEGUARD AI is a **local-first software prototype** designed to help families c
 </p>
 
 <p align="center">
+  <a href="https://drive.google.com/drive/folders/15VcC3VG2Yn_OvG1J5ihgPS0toh4UqtK6?usp=drive_link">▶ Watch the HOMEGUARD AI architecture overview</a>
+  ·
   <a href="https://github.com/kusoumya2006-netizen/HOMEGUARD/tree/main/assets/screenshots">Explore all product screenshots</a>
   ·
   <a href="https://github.com/kusoumya2006-netizen/HOMEGUARD/tree/main/docs">Engineering documentation</a>
