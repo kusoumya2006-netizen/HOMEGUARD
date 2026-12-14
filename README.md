@@ -5,7 +5,52 @@
 HOMEGUARD AI is a software prototype exploring how a household can coordinate a child's arrival and daily routine while keeping a parent in control. It combines a local parent dashboard, deterministic workflow services, encrypted local persistence, and clearly separated verification states.
 
 > [!IMPORTANT]
-> **Prototype status:** HOMEGUARD AI is not production-ready or safety-certified. It is not a substitute for adult supervision or emergency services. The current v1 release is suitable for a controlled, simulator-backed software demonstration only. Physical door, intercom, microphone, speaker, and emergency-button integrations have not been validated as a complete household installation.
+> **Prototype status:** HOMEGUARD AI is not production-ready or safety-certified. It is suitable for a controlled, simulator-backed software demonstration only. It is not a substitute for adult supervision or emergency services. Physical door, intercom, microphone, speaker, and emergency-button integrations have not been validated as a complete household installation.
+
+---
+
+## Product preview
+
+The screenshots below are captured from the running HOMEGUARD application. They illustrate the software interface; simulated workflows and virtual hardware must not be mistaken for live physical-device sensing.
+
+<table>
+  <tr>
+    <td width="50%">
+      <img src="assets/screenshots/home-dashboard.png" alt="HOMEGUARD parent home dashboard" />
+      <p align="center"><strong>Home dashboard</strong><br />Household overview and arrival status</p>
+    </td>
+    <td width="50%">
+      <img src="assets/screenshots/daily-routine.png" alt="HOMEGUARD daily routine screen" />
+      <p align="center"><strong>Daily routine</strong><br />Structured tasks and progress</p>
+    </td>
+  </tr>
+  <tr>
+    <td>
+      <img src="assets/screenshots/safety-centre.png" alt="HOMEGUARD safety centre" />
+      <p align="center"><strong>Safety centre</strong><br />Parent-led Help and Emergency workflows</p>
+    </td>
+    <td>
+      <img src="assets/screenshots/activity-timeline.png" alt="HOMEGUARD activity timeline" />
+      <p align="center"><strong>Activity timeline</strong><br />Recorded household workflow activity</p>
+    </td>
+  </tr>
+  <tr>
+    <td>
+      <img src="assets/screenshots/experience-centre.png" alt="HOMEGUARD Experience Centre" />
+      <p align="center"><strong>Experience Centre</strong><br />Isolated software demonstration environment</p>
+    </td>
+    <td>
+      <img src="assets/screenshots/experience-guide.png" alt="HOMEGUARD Guide in the Experience Centre" />
+      <p align="center"><strong>HOMEGUARD Guide</strong><br />Local, documentation-grounded product guidance</p>
+    </td>
+  </tr>
+  <tr>
+    <td colspan="2">
+      <img src="assets/screenshots/settings-privacy.png" alt="HOMEGUARD settings and privacy centre" />
+      <p align="center"><strong>Settings and privacy</strong><br />Application configuration and data controls</p>
+    </td>
+  </tr>
+</table>
 
 ---
 
@@ -76,7 +121,7 @@ HOMEGUARD/
 ├── scripts/               # Development setup, scenarios and verification helpers
 ├── tests/                 # Backend and integration tests
 ├── ops/                   # Operational verification helpers
-├── assets/                # README and project visual assets
+├── assets/screenshots/    # Actual application screenshots used in this README
 ├── docs/                  # Architecture, setup, security, testing and handover docs
 ├── pyproject.toml
 ├── uv.lock
@@ -92,7 +137,9 @@ HOMEGUARD/
 - Node.js and npm
 - A platform supported by the project's SQLCipher dependency
 
-### 1. Clone and install
+### macOS
+
+Open Terminal:
 
 ```bash
 git clone https://github.com/kusoumya2006-netizen/HOMEGUARD.git
@@ -100,51 +147,67 @@ cd HOMEGUARD
 
 uv sync --locked
 npm --prefix frontend ci
-```
 
-### 2. Prepare local development storage
-
-```bash
 mkdir -p local_dev_data
 chmod 700 local_dev_data
-```
 
-Configure the development environment. These values are for local development only; do not use the placeholder key in a production deployment.
-
-```bash
 export HOMEGUARD_APP__ENVIRONMENT=development
 export HOMEGUARD_PERSISTENCE__DATA_DIR="$PWD/local_dev_data"
 export HOMEGUARD_DEV_DB_KEY_PLACEHOLDER=dev-local-sqlcipher-key-not-for-prod
-```
 
-Initialize a development parent account. Review the script's help output for supported options:
-
-```bash
 uv run --offline python scripts/init_parent_account.py --help
 ```
 
-### 3. Run the backend
-
-From the repository root:
+Start the backend in the first Terminal window:
 
 ```bash
-PYTHONPATH=backend uv run uvicorn --factory homeguard.app:create_app \
-  --host 127.0.0.1 --port 8443
+PYTHONPATH=backend uv run uvicorn --factory homeguard.app:create_app --host 127.0.0.1 --port 8443
 ```
 
-Backend readiness: http://127.0.0.1:8443/readyz
-
-### 4. Run the frontend
-
-In a second terminal, from the repository root:
+Start the frontend in a second Terminal window:
 
 ```bash
+cd /path/to/HOMEGUARD
 npm --prefix frontend run dev -- --host 127.0.0.1
 ```
 
-Open http://127.0.0.1:5173
+### Windows (PowerShell)
 
-For detailed installation, account initialization, configuration, and troubleshooting, see the [Setup Guide](docs/SETUP_GUIDE.md).
+Open PowerShell:
+
+```powershell
+git clone https://github.com/kusoumya2006-netizen/HOMEGUARD.git
+Set-Location HOMEGUARD
+
+uv sync --locked
+npm --prefix frontend ci
+
+New-Item -ItemType Directory -Force local_dev_data | Out-Null
+
+$env:HOMEGUARD_APP__ENVIRONMENT = "development"
+$env:HOMEGUARD_PERSISTENCE__DATA_DIR = "$PWD\local_dev_data"
+$env:HOMEGUARD_DEV_DB_KEY_PLACEHOLDER = "dev-local-sqlcipher-key-not-for-prod"
+
+uv run --offline python scripts/init_parent_account.py --help
+```
+
+Start the backend in the first PowerShell window:
+
+```powershell
+$env:PYTHONPATH = "backend"
+uv run uvicorn --factory homeguard.app:create_app --host 127.0.0.1 --port 8443
+```
+
+Start the frontend in a second PowerShell window:
+
+```powershell
+Set-Location path\to\HOMEGUARD
+npm --prefix frontend run dev -- --host 127.0.0.1
+```
+
+Open the frontend at http://127.0.0.1:5173. Backend readiness is available at http://127.0.0.1:8443/readyz.
+
+> **Development-only credentials:** The placeholder database key above is not suitable for production. Follow the [Setup Guide](docs/SETUP_GUIDE.md) for account initialization, configuration details, platform notes, and troubleshooting.
 
 ## Verification
 
