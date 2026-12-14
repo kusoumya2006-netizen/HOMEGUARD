@@ -1,207 +1,233 @@
 # HOMEGUARD AI
 
-**A local-first home-entry and after-school routine companion.**
+### A privacy-first household arrival and routine assistant.
 
-HOMEGUARD AI is a software prototype exploring how a household can coordinate a child's arrival and daily routine while keeping a parent in control. It combines a local parent dashboard, deterministic workflow services, encrypted local persistence, and clearly separated verification states.
+HOMEGUARD AI is a **local-first software prototype** designed to help families coordinate a child's arrival home and after-school routines while keeping parents in control. It combines a parent dashboard, deterministic workflow services, encrypted local persistence, and explicit evidence-verification rules.
 
-> [!IMPORTANT]
-> **Prototype status:** HOMEGUARD AI is not production-ready or safety-certified. It is not a substitute for adult supervision or emergency services. The current v1 release is suitable for a controlled, simulator-backed software demonstration only. Physical door, intercom, microphone, speaker, and emergency-button integrations have not been validated as a complete household installation.
+<p align="center">
+  <img src="https://raw.githubusercontent.com/kusoumya2006-netizen/HOMEGUARD/main/assets/screenshots/home-dashboard.png" alt="HOMEGUARD AI parent dashboard" width="900">
+</p>
+
+<p align="center">
+  <a href="https://github.com/kusoumya2006-netizen/HOMEGUARD/tree/main/assets/screenshots">Explore all product screenshots</a>
+  ·
+  <a href="https://github.com/kusoumya2006-netizen/HOMEGUARD/tree/main/docs">Engineering documentation</a>
+  ·
+  <a href="https://github.com/kusoumya2006-netizen/HOMEGUARD/tree/main/project">Product vision and decisions</a>
+</p>
+
+> **Project status — Software Demo Ready With Documented Exclusions.** HOMEGUARD AI is a software prototype, not a production-ready or safety-certified household security system. Hardware scenarios in the Experience Centre are simulations; physical Aiphone/SwitchBot integrations and physical microphone, speaker, and emergency-button connections are not complete. It is not a substitute for adult supervision or emergency services.
 
 ---
 
-## Overview
+## The idea in 30 seconds
 
-The central design principle is simple: **an event is not proof**.
+A door opening is **not** proof of who entered. A child's spoken response is **not** verified identity. A timer expiring is **not** proof that a physical task happened.
 
-A door opening does not establish who entered. A child's spoken response does not become sensor verification. A timer expiring does not prove that a physical task was completed. HOMEGUARD preserves these distinctions in application state and presents them to the parent.
+HOMEGUARD makes those distinctions explicit:
 
-### What the prototype includes
+1. A door event is received through an adapter or simulator.
+2. Arrival remains unverified until the defined confirmation flow is completed.
+3. A parent can authoritatively confirm the arrival.
+4. The routine engine guides the child through household tasks.
+5. Each task outcome retains its evidence provenance.
+6. Parents can review activity and intervene through the local dashboard.
 
-- **Arrival workflow** — separates door-open detection, child self-confirmation, and parent confirmation.
-- **Routine management** — ordered household tasks with create, edit, reorder, archive, restore, and historical-evidence safeguards.
-- **Verification provenance** — distinguishes child-reported, parent-verified, sensor-verified, duration-elapsed, and unverified outcomes.
-- **Parent dashboard** — household overview, daily routine, safety, activity, settings, and data/privacy controls.
-- **Safety workflows** — explicit Help and Emergency states, acknowledgement separated from emergency clearance, and recovery handling.
-- **Local persistence and access control** — SQLCipher-backed storage, parent authentication, TOTP, CSRF protection, role-based access control, and audit history.
-- **Experience Centre** — isolated, ephemeral software demonstration environment with a local documentation-grounded HOMEGUARD Guide.
-- **Virtual Hardware Lab** — clearly labelled Aiphone JQ-1ME and SwitchBot simulations; these are not live device integrations.
-- **Experimental macOS speech adapter** — opt-in local speech-to-text bridge. Simulator providers remain the default; continuous microphone capture and text-to-speech remain outside the verified v1 integration.
+**Core principle: events are evidence, not assumptions.**
 
-## Architecture at a glance
+## What the software demo includes
 
-The application keeps safety-critical decisions in deterministic services. Optional language-model or speech components do not authorize identity, task completion, or emergency clearance.
-
-```text
-Door / simulator event
-        |
-        v
-Arrival state machine
-        |
-        +---- Child self-confirmation (unverified identity)
-        |
-        +---- Parent confirmation (authoritative confirmation)
-        |
-        v
-Routine session and ordered tasks
-        |
-        v
-Outcome recorded with verification provenance
-        |
-        v
-Parent dashboard, activity history and audit trail
-```
-
-See [Architecture](docs/architecture/ARCHITECTURE.md), [System Design](docs/architecture/SYSTEM_DESIGN.md), and [State Machines](docs/architecture/STATE_MACHINES.md) for the detailed design.
-
-## Technology
-
-| Layer | Technologies |
+| Product area | What it does |
 |---|---|
-| Frontend | React 19, TypeScript, Vite |
-| Backend | Python 3.12+, FastAPI, Pydantic |
-| Persistence | SQLCipher, SQLite migrations and repositories |
-| Security | Argon2id, TOTP, CSRF protection, role-based access control |
-| Quality | pytest, Ruff, mypy, frontend tests, Swift package tests |
-| Native experiment | Swift, macOS Speech framework |
+| **Home** | Household overview and current status |
+| **Daily Routine** | Routine configuration, task guidance and progress |
+| **Safety Centre** | Help, emergency and parent-intervention workflows |
+| **Activity Timeline** | Reviewable history of household and system events |
+| **Experience Centre** | Isolated demo environment and local HOMEGUARD Guide |
+| **Settings & Data Privacy** | Application settings, privacy modes and retention controls |
 
-## Repository layout
+Other implemented software capabilities include deterministic arrival/task workflows, parent authentication and access controls, encrypted local persistence, audit history, backup/recovery support, and an isolated ephemeral demonstration sandbox.
+
+## How HOMEGUARD handles arrival
+
+A physical door event and a verified arrival are separate things.
 
 ```text
-HOMEGUARD/
-├── backend/homeguard/     # API, domain services, orchestration and adapters
-├── frontend/              # React + TypeScript parent dashboard
-├── speech_worker/         # Local speech-processing worker
-├── native/macos_speech/   # Experimental macOS speech bridge
-├── config/                # Example application configuration
-├── scripts/               # Development setup, scenarios and verification helpers
-├── tests/                 # Backend and integration tests
-├── ops/                   # Operational verification helpers
-├── assets/                # README and project visual assets
-├── docs/                  # Architecture, setup, security, testing and handover docs
-├── pyproject.toml
-├── uv.lock
-└── README.md
+DOOR_OPEN_DETECTED
+        |
+        v
+CHILD_SELF_CONFIRMED
+(identity remains UNVERIFIED)
+        |
+        v
+PARENT_CONFIRMED
+(authoritative parent confirmation)
+
+If confirmation is not obtained:
+UNCONFIRMED_DISMISSED
+(fail-closed outcome)
 ```
 
-## Getting started
+The arrival flow does not infer identity from a door sensor event or a child's self-report.
+
+## Evidence-aware routine tracking
+
+Task outcomes preserve how the system knows something happened:
+
+- `SENSOR_VERIFIED` — supported sensor evidence.
+- `PARENT_VERIFIED` — parent-confirmed outcome.
+- `CHILD_REPORTED` — child-reported information.
+- `UNVERIFIED` — no accepted verification evidence.
+- `DURATION_ELAPSED` — a timer finished; **not** proof of physical completion.
+
+An AI model, fuzzy keyword match, child statement, or timer expiry cannot independently establish physical task completion.
+
+## Architecture
+
+HOMEGUARD keeps safety-critical decisions in deterministic application services. Optional speech/model components are assistive; they are not authorities for identity, physical task completion, or emergency clearance.
+
+| Layer | Technologies / responsibility |
+|---|---|
+| Parent interface | React, TypeScript, Vite |
+| API and domain services | Python, FastAPI, Pydantic |
+| Persistence | SQLite with SQLCipher-backed encrypted storage |
+| Authentication and access | Argon2id, TOTP, CSRF protection, role-based access control |
+| Hardware boundary | Manufacturer-independent adapter interface and simulator |
+| Experimental speech | Optional native macOS Speech framework bridge |
+
+See the [Architecture](docs/architecture/ARCHITECTURE.md), [System Design](docs/architecture/SYSTEM_DESIGN.md), and [State Machines](docs/architecture/STATE_MACHINES.md) documents for the engineering detail.
+
+## Privacy and safety boundaries
+
+- Version 1 is scoped to a local home-LAN experience; no external communication is part of the v1 scope.
+- Raw child utterances, ASR transcripts, prompts containing child speech, and audio payloads must never be written to application logs.
+- Parent confirmation remains authoritative in the arrival workflow.
+- Emergency fast paths must not depend on LLM availability.
+- Demo data is isolated and ephemeral.
+- Simulator events must remain distinguishable from real hardware events.
+
+Read [Security & Privacy](docs/security/SECURITY_AND_PRIVACY.md) and the [Safety Principles](project/SAFETY_PRINCIPLES.md).
+
+## Verified software vs. simulated hardware
+
+| Capability | Current status |
+|---|---|
+| Parent dashboard and routine workflows | Implemented in software |
+| Arrival and task state handling | Implemented in software; simulator-backed demo |
+| Help and Emergency workflows | Implemented in software |
+| Encrypted persistence, authentication and access controls | Implemented in software |
+| Experience Centre and Virtual Hardware Lab | Simulation |
+| Aiphone JQ-1ME / SwitchBot physical integration | Deferred pending exact device details, client documentation, credentials and authorised access |
+| Physical microphone, speaker and emergency button | Not connected |
+| Native macOS speech adapter | Experimental and opt-in; simulator remains default |
+| Production OS Keychain key custody and LAN TLS appliance deployment | Not completed |
+| Real-child acoustic validation and formal safety certification | Not completed |
+
+The product is **not production-ready and is not safety-certified**. Software test results do not establish real-world safety.
+
+## Run locally
 
 ### Prerequisites
 
-- Python 3.12 or newer
+- Python 3.12+
 - [uv](https://docs.astral.sh/uv/)
 - Node.js and npm
-- A platform supported by the project's SQLCipher dependency
 
-### 1. Clone and install
+### Install
 
 ```bash
 git clone https://github.com/kusoumya2006-netizen/HOMEGUARD.git
 cd HOMEGUARD
-
 uv sync --locked
 npm --prefix frontend ci
 ```
 
-### 2. Prepare local development storage
+### Prepare development storage
 
 ```bash
 mkdir -p local_dev_data
 chmod 700 local_dev_data
-```
-
-Configure the development environment. These values are for local development only; do not use the placeholder key in a production deployment.
-
-```bash
 export HOMEGUARD_APP__ENVIRONMENT=development
 export HOMEGUARD_PERSISTENCE__DATA_DIR="$PWD/local_dev_data"
 export HOMEGUARD_DEV_DB_KEY_PLACEHOLDER=dev-local-sqlcipher-key-not-for-prod
 ```
 
-Initialize a development parent account. Review the script's help output for supported options:
+The placeholder key is for local development only and must not be used for production.
+
+### Start the backend
 
 ```bash
-uv run --offline python scripts/init_parent_account.py --help
+PYTHONPATH=backend uv run uvicorn --factory homeguard.app:create_app --host 127.0.0.1 --port 8443
 ```
 
-### 3. Run the backend
+### Start the frontend
 
-From the repository root:
-
-```bash
-PYTHONPATH=backend uv run uvicorn --factory homeguard.app:create_app \
-  --host 127.0.0.1 --port 8443
-```
-
-Backend readiness: http://127.0.0.1:8443/readyz
-
-### 4. Run the frontend
-
-In a second terminal, from the repository root:
+In a second terminal:
 
 ```bash
 npm --prefix frontend run dev -- --host 127.0.0.1
 ```
 
-Open http://127.0.0.1:5173
+Open http://127.0.0.1:5173. Backend readiness is available at http://127.0.0.1:8443/readyz.
 
-For detailed installation, account initialization, configuration, and troubleshooting, see the [Setup Guide](docs/getting-started/SETUP_GUIDE.md).
+For account initialization, configuration, troubleshooting and platform-specific details, follow the [Setup Guide](docs/getting-started/SETUP_GUIDE.md).
 
-## Verification
+## Tests and verification
 
-Run the project checks from the repository root:
+The repository includes backend, frontend, development-scenario and native speech test suites. Run the documented checks:
 
 ```bash
 uv run --offline ruff check .
 uv run --offline mypy backend tests scripts speech_worker
 uv run --offline pytest -v
 uv run --offline python scripts/run_dev_scenarios.py --json
-
 npm --prefix frontend test
 npm --prefix frontend run build
 ```
 
-On Apple Silicon macOS with Swift 6 or newer:
+On supported macOS environments:
 
 ```bash
 cd native/macos_speech
 swift test
 ```
 
-The v1 verification report records the latest reported results: **188 backend tests passed**, **9/9 development scenarios passed**, **19 frontend tests passed**, **5 Swift tests passed**, and lint, type-check, and frontend build checks passed. See the [Final Verification Report](docs/release/FINAL_VERIFICATION_REPORT.md) for the recorded scope and limitations. These are documented results, not a claim that every command has just been rerun on your machine.
+The latest project brief records previously reported results of 188 backend tests, 19 frontend tests, 9/9 development scenarios and 5 Swift tests passing, alongside lint, type-check and frontend build checks. These are **reported results, not a fresh run performed by this README update**. Consult the [Final Verification Report](docs/release/FINAL_VERIFICATION_REPORT.md) for scope and caveats.
 
-## Scope and limitations
+## Explore the repository
 
-| Capability | v1 status |
+| Start here | Resource |
 |---|---|
-| Parent dashboard and household workflows | Implemented in software |
-| Arrival, routine, Help and Emergency state handling | Implemented and tested in software/simulator workflows |
-| SQLCipher persistence, authentication and access controls | Implemented and tested in software |
-| Experience Centre and Virtual Hardware Lab | Software simulation only |
-| Aiphone JQ-1ME and SwitchBot physical integration | Pending client hardware, protocol documentation and authorized access |
-| Continuous microphone capture and production speech experience | Not verified as a complete integration |
-| Production key custody, appliance hardening and LAN TLS deployment | Not completed |
-| Safety certification and real-world child-safety validation | Not completed |
+| Product vision and requirements | [Project Brief](project/PROJECT_BRIEF.md) |
+| Product scope and exclusions | [Product Scope](project/PRODUCT_SCOPE.md) |
+| Product requirements | [Product Requirements](project/PRODUCT_REQUIREMENTS.md) |
+| Architecture and engineering | [Documentation Index](docs/README.md) |
+| Install and run | [Setup Guide](docs/getting-started/SETUP_GUIDE.md) |
+| Security and privacy | [Security & Privacy](docs/security/SECURITY_AND_PRIVACY.md) |
+| Hardware integration boundary | [Hardware Strategy](project/HARDWARE_STRATEGY.md) |
+| Testing and release evidence | [Testing](docs/release/TESTING.md) |
+| Product decisions | [Decision Log](project/DECISION_LOG.md) |
+| All dashboard screenshots | [Screenshot Gallery](assets/screenshots/) |
 
-HOMEGUARD must not be represented as a live smart-home security system. Simulated device events are not real-world sensing, and software tests do not establish safety certification.
+## Roadmap
 
-## Documentation
+The next stages depend on evidence and authorised access, not assumptions:
 
-The documentation is grouped by purpose in the [Documentation Index](docs/README.md).
+1. Confirm exact physical device models, protocols, documentation and client permissions.
+2. Implement and validate physical adapters while preserving the simulator/real-device distinction.
+3. Complete production key-custody and LAN deployment hardening.
+4. Conduct appropriate real-world acoustic, usability and safety evaluation.
+5. Obtain any required independent review and certification before making safety or production claims.
 
-| Start here | Document |
-|---|---|
-| Install and run locally | [Setup Guide](docs/getting-started/SETUP_GUIDE.md) |
-| Understand components and data flow | [Architecture](docs/architecture/ARCHITECTURE.md) |
-| Review security and data handling | [Security & Privacy](docs/security/SECURITY_AND_PRIVACY.md) |
-| Explore API routes | [API Reference](docs/integrations/API_REFERENCE.md) |
-| Run and interpret tests | [Testing](docs/release/TESTING.md) |
-| Understand current release boundaries | [Project Release Status](docs/release/PROJECT_RELEASE_STATUS.md) |
-| Prepare a software demonstration | [Client Demo Guide](docs/getting-started/CLIENT_DEMO_GUIDE.md) |
-
-## Maintainer
-
-**Soumya K** · [GitHub](https://github.com/kusoumya2006-netizen)
+See the [Product Roadmap](project/PRODUCT_ROADMAP.md) and [Limitations](docs/release/LIMITATIONS.md).
 
 ---
 
-<p align="center"><sub>HOMEGUARD AI · Local-first by design. Parent-led by principle. Explicit about its limits.</sub></p>
+<p align="center">
+  <strong>HOMEGUARD AI</strong><br>
+  Local-first by design. Parent-led by principle. Explicit about its limits.
+</p>
+
+<p align="center">
+  Maintained by <a href="https://github.com/kusoumya2006-netizen">Soumya K</a>
+</p>
