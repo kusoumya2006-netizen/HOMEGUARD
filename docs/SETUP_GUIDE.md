@@ -32,13 +32,14 @@ For a persistent local development data directory:
 ```bash
 mkdir -p local_dev_data
 chmod 700 local_dev_data
+PYTHONPATH=backend \
 HOMEGUARD_APP__ENVIRONMENT=development \
 HOMEGUARD_PERSISTENCE__DATA_DIR="$PWD/local_dev_data" \
 HOMEGUARD_DEV_DB_KEY_PLACEHOLDER=dev-local-sqlcipher-key-not-for-prod \
-uv run --offline python -m homeguard.app
+uv run uvicorn --factory homeguard.app:create_app --host 127.0.0.1 --port 8443
 ```
 
-The default development bind address is loopback and the default port is 8443. Keep this terminal running.
+The backend is launched with the `homeguard.app:create_app` ASGI factory and binds to `127.0.0.1:8443`. Keep this terminal running.
 
 ## Start frontend
 

@@ -243,13 +243,14 @@ Use a strong local password. Keep credentials, database files, backup archives a
 ### 4. Start the backend
 
 ```bash
+PYTHONPATH=backend \
 HOMEGUARD_APP__ENVIRONMENT=development \
 HOMEGUARD_PERSISTENCE__DATA_DIR="$PWD/local_dev_data" \
 HOMEGUARD_DEV_DB_KEY_PLACEHOLDER=dev-local-sqlcipher-key-not-for-prod \
-uv run --offline python -m homeguard.app
+uv run uvicorn --factory homeguard.app:create_app --host 127.0.0.1 --port 8443
 ```
 
-The API binds strictly to loopback (`127.0.0.1:8443`) by default and runs forward migrations automatically on startup (`GET http://127.0.0.1:8443/readyz`). Keep this terminal open.
+The API binds to loopback at `127.0.0.1:8443` and runs forward migrations automatically on startup. It is launched through the `homeguard.app:create_app` ASGI factory (`GET http://127.0.0.1:8443/readyz`). Keep this terminal open.
 
 ### 5. Start the frontend
 

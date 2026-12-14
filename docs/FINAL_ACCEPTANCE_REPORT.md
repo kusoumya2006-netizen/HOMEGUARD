@@ -57,12 +57,12 @@ Executed end-to-end in a live browser session against the running backend and fr
 
 | Check | Exact Command | Exact Result | Status |
 |---|---|---|---|
-| Backend pytest suite | `uv run --offline pytest -v` | **`172 passed, 1 warning`** (`33.40s`, Starlette `httpx` deprecation warning) | **PASS — VERIFIED** |
+| Backend pytest suite | `uv run --offline pytest -v` | **`188 passed, 2 warnings`** (`49.57s`; upstream Starlette/httpx deprecation warnings) | **PASS — VERIFIED** |
 | Ruff linter | `uv run --offline ruff check .` | **`All checks passed!`** (`0` errors) | **PASS — VERIFIED** |
-| Mypy static types | `uv run --offline mypy backend tests scripts speech_worker` | **`Success: no issues found in 114 source files`** | **PASS — VERIFIED** |
+| Mypy static types | `uv run --offline mypy backend tests scripts speech_worker` | **`Success: no issues found in 126 source files`** | **PASS — VERIFIED** |
 | Swift package tests | `cd native/macos_speech && TMPDIR=/tmp CLANG_MODULE_CACHE_PATH=/tmp/clang_modcache swift test --disable-sandbox --scratch-path /tmp/homeguard_swift_build -Xswiftc -module-cache-path -Xswiftc /tmp/swift_modcache` | **`Executed 5 tests, with 0 failures (0 unexpected)`** (`0.012s`) | **PASS — VERIFIED** |
-| Frontend tests | `npm --prefix frontend test` | **`16 passed, 0 failed`** (`300.12ms`) | **PASS — VERIFIED** |
-| Frontend build | `npm --prefix frontend run build` | **Built cleanly** (`tsc -b && vite build`, `680ms`) | **PASS — VERIFIED** |
+| Frontend tests | `npm --prefix frontend test` | **`19 passed, 0 failed`** | **PASS — VERIFIED** |
+| Frontend build | `npm --prefix frontend run build` | **Built cleanly** (`tsc -b && vite build`, 44 modules, `627ms`) | **PASS — VERIFIED** |
 | SQLCipher runtime | `uv run --offline python scripts/check_sqlcipher.py` | `SQLCipher encryption available: True` (`4.12.0 community`) | **PASS — VERIFIED** |
 | Backend imports/compile | `uv run --offline python -m compileall -q backend speech_worker scripts tests` + module import check | `ALL_MODULES_IMPORTED_OK` | **PASS — VERIFIED** |
 
@@ -101,7 +101,7 @@ HOMEGUARD_APP__PORT=8443 \
 HOMEGUARD_PERSISTENCE__DATA_DIR="$PWD/local_demo_data" \
 HOMEGUARD_SECURITY__DEV_BOOTSTRAP_ADMIN_USERNAME=parent \
 HOMEGUARD_SECURITY__DEV_BOOTSTRAP_ADMIN_PASSWORD='<choose-strong-dev-password>' \
-uv run --offline python -m homeguard.app
+PYTHONPATH=backend uv run uvicorn --factory homeguard.app:create_app --host 127.0.0.1 --port 8443
 
 # Terminal 2 — Frontend (from HOMEGUARD repository root)
 npm --prefix frontend run dev
