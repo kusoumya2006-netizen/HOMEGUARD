@@ -71,7 +71,7 @@ Routers mounted by the application include:
 
 ## Door adapter boundary
 
-`DoorAdapterPort` defines asynchronous start/stop, event subscription, state retrieval and health checks. `SimulatorAdapter` remains the default active implementation, while `DeferredClientDoorAdapter` (`backend/homeguard/adapters/door/deferred_client/`) provides a protocol-agnostic, fail-closed wrapper ready for verified client APIs (see [Client Integration Checklist](CLIENT_INTEGRATION_CHECKLIST.md)).
+`DoorAdapterPort` defines asynchronous start/stop, event subscription, state retrieval and health checks. `SimulatorAdapter` remains the default active implementation, while `DeferredClientDoorAdapter` (`backend/homeguard/adapters/door/deferred_client/`) provides a protocol-agnostic, fail-closed wrapper ready for verified client APIs (see [Client Integration Checklist](../integrations/CLIENT_INTEGRATION_CHECKLIST.md)).
 
 ## Data and event flow
 

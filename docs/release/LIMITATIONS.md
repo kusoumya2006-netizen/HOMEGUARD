@@ -4,7 +4,7 @@
 
 ### Physical devices
 
-The checked-in application composition defaults to `SimulatorAdapter` and simulated button/audio providers. An API-ready, fail-closed `DeferredClientDoorAdapter` package (`backend/homeguard/adapters/door/deferred_client/`) prepares protocol-agnostic vendor onboarding. Installation photos show an external SwitchBot Keypad Touch and an interior SwitchBot motorized lock (circular thumbturn with wood-grain cover), but the exact lock model, SwitchBot Hub presence, firmware, and API/protocol access remain unconfirmed client dependencies (see [HARDWARE_INTEGRATION.md](HARDWARE_INTEGRATION.md) and [CLIENT_INTEGRATION_CHECKLIST.md](CLIENT_INTEGRATION_CHECKLIST.md)).
+The checked-in application composition defaults to `SimulatorAdapter` and simulated button/audio providers. An API-ready, fail-closed `DeferredClientDoorAdapter` package (`backend/homeguard/adapters/door/deferred_client/`) prepares protocol-agnostic vendor onboarding. Installation photos show an external SwitchBot Keypad Touch and an interior SwitchBot motorized lock (circular thumbturn with wood-grain cover), but the exact lock model, SwitchBot Hub presence, firmware, and API/protocol access remain unconfirmed client dependencies (see [HARDWARE_INTEGRATION.md](../integrations/HARDWARE_INTEGRATION.md) and [CLIENT_INTEGRATION_CHECKLIST.md](../integrations/CLIENT_INTEGRATION_CHECKLIST.md)).
 
 ### Speech and local AI
 

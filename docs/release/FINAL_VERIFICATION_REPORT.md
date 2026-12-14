@@ -63,6 +63,6 @@ Running `uv run --offline python scripts/run_dev_scenarios.py --json` against is
 
 ## 5. Physical Hardware Verification Pending Client Access
 
-1. **Physical Aiphone JQ-1ME & SwitchBot integration:** Software simulations only. Exact physical hardware models, vendor API/protocol documentation, authorized credentials, and physical device testing remain deferred ([CLIENT_API_REQUIREMENTS.md](./CLIENT_API_REQUIREMENTS.md), [HARDWARE_INTEGRATION.md](./HARDWARE_INTEGRATION.md)).
+1. **Physical Aiphone JQ-1ME & SwitchBot integration:** Software simulations only. Exact physical hardware models, vendor API/protocol documentation, authorized credentials, and physical device testing remain deferred ([CLIENT_API_REQUIREMENTS.md](../integrations/CLIENT_API_REQUIREMENTS.md), [HARDWARE_INTEGRATION.md](../integrations/HARDWARE_INTEGRATION.md)).
 2. **Physical entryway audio & button sensors:** Entryway microphones, physical emergency long-press hardware, TTS replacement, `.app` `Info.plist` TCC entitlements, and child acoustics remain simulated or experimental (`native/macos_speech/`).
 3. **Production hardening & certification:** OS Keychain DB key custody, LAN TLS appliance deployment, and formal child-safety/regulatory certification remain outside this hardware-independent v1.

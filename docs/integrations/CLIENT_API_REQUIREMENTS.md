@@ -23,7 +23,7 @@ Before replacing or supplementing `SimulatorAdapter` with live smart-door hardwa
 | 10 | **Rate limits and connectivity requirements** | `PENDING CLIENT INPUT` | Polling ceilings, reconnection backoff limits, heartbeat cadence, Wi-Fi/BLE range constraints, and offline buffering behavior. |
 | 11 | **Hardware testing access** | `PENDING CLIENT INPUT` | Provisioned physical test unit/kit and test harness sign-off criteria for soak testing, disconnect/reconnect fault injection, and real-door acceptance tests. |
 
-> Note: See also the engineering sign-off checklist in [CLIENT_INTEGRATION_CHECKLIST.md](./CLIENT_INTEGRATION_CHECKLIST.md).
+> Note: See also the engineering sign-off checklist in [CLIENT_INTEGRATION_CHECKLIST.md](CLIENT_INTEGRATION_CHECKLIST.md).
 
 ---
 

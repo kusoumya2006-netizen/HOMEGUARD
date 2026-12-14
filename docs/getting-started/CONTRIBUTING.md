@@ -4,7 +4,7 @@ Thank you for considering a contribution to HOMEGUARD AI.
 
 ## Before changing code
 
-1. Read the [Architecture](ARCHITECTURE.md), [System Design](SYSTEM_DESIGN.md) and [Security & Privacy](SECURITY_AND_PRIVACY.md) documents.
+1. Read the [Architecture](../architecture/ARCHITECTURE.md), [System Design](../architecture/SYSTEM_DESIGN.md) and [Security & Privacy](../security/SECURITY_AND_PRIVACY.md) documents.
 2. Confirm whether the behavior is implemented, simulated or planned.
 3. Open a focused issue or describe the intended change before broad refactoring.
 

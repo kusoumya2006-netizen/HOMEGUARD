@@ -21,7 +21,7 @@
 
 - Python `3.12+` with dependencies installed via `uv sync --locked`
 - Node.js `20+` with frontend dependencies installed via `npm --prefix frontend install`
-- Development data directory initialized with `0700` permissions (e.g., `./local_dev_data`) and an initialized `ADMIN_PARENT` account (`parent`). See the root [README](../README.md) for setup commands.
+- Development data directory initialized with `0700` permissions (e.g., `./local_dev_data`) and an initialized `ADMIN_PARENT` account (`parent`). See the root [README](../../README.md) for setup commands.
 
 ---
 

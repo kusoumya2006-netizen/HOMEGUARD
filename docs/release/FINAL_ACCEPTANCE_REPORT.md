@@ -24,7 +24,7 @@ Only the five authorized release statuses are used below:
 | Frontend acceptance & responsive UI | **PASS — VERIFIED** | Zero uncaught console errors across Sign-In, Home, Daily Routine, Safety, Activity, Settings, Diagnostics; mobile `390x844` verified without horizontal overflow. |
 | Encrypted persistence, logging privacy & zeroization | **PASS — VERIFIED** | AST logging checks (`17 passed`), RAM buffer zeroization (`3 passed`), SQLCipher (`cipher_version=4.12.0 community`) active. |
 | Native macOS Speech bridge (`native/macos_speech/`) | **PASS — VERIFIED** | `swift test` (`5 passed`), `homeguard-macos-speech` health (`supportsOnDevice=true`), and Python → Swift `transcribe(silence)` check verified on macOS `27.2.1`. |
-| Physical smart-door & button hardware | **BLOCKED — EXTERNAL DEPENDENCY** | Client hardware API, manufacturer/model, protocol, and credentials are pending ([CLIENT_INTEGRATION_CHECKLIST.md](CLIENT_INTEGRATION_CHECKLIST.md)). |
+| Physical smart-door & button hardware | **BLOCKED — EXTERNAL DEPENDENCY** | Client hardware API, manufacturer/model, protocol, and credentials are pending ([CLIENT_INTEGRATION_CHECKLIST.md](../integrations/CLIENT_INTEGRATION_CHECKLIST.md)). |
 | Continuous child-acoustic & production deployment validation | **NOT VERIFIED** | Child speech (ages 6–10), continuous mic `AudioDevicePort`, OS Keychain custody, `.app` TCC signing, and TLS deployment remain unverified. |
 
 ---
@@ -84,7 +84,7 @@ Executed end-to-end in a live browser session against the running backend and fr
 3. **Stale Phase 0 helper output:** [verify_offline_cache.py](../scripts/verify_offline_cache.py) still prints a static Phase 0 list marking Phase 1/2/7 packages as uncached even though they are installed in `.venv/`.
 
 ### Remaining Limitations & External Blockers
-- **Client API & Hardware Dependencies ([CLIENT_INTEGRATION_CHECKLIST.md](CLIENT_INTEGRATION_CHECKLIST.md)):** Smart-door manufacturer/model, communication protocol, authentication scheme, credentials, and physical hardware testing remain pending client input (`BLOCKED — EXTERNAL DEPENDENCY`).
+- **Client API & Hardware Dependencies ([CLIENT_INTEGRATION_CHECKLIST.md](../integrations/CLIENT_INTEGRATION_CHECKLIST.md)):** Smart-door manufacturer/model, communication protocol, authentication scheme, credentials, and physical hardware testing remain pending client input (`BLOCKED — EXTERNAL DEPENDENCY`).
 - **Hardware Validation Requirements:** Real door-open/close chatter testing, physical emergency button latency, hardware mic-mute switch LED verification, child speech (ages 6–10) acoustic recognition accuracy, macOS `.app` bundle Info.plist TCC provisioning, and OS Keychain/HSM key custody remain required prior to household deployment (`NOT VERIFIED`).
 
 ---
@@ -152,4 +152,4 @@ Open `http://127.0.0.1:5173/` (if ports `8443`/`5173` are free).
 
 **B. SOFTWARE DEMO READY WITH DOCUMENTED LIMITATIONS**
 
-HOMEGUARD AI is ready for a controlled simulator-backed software demonstration (including encrypted restart recovery, authenticated RBAC, voice-reported vs parent-verified task distinction, emergency locking, and responsive parent dashboard). Client hardware/API onboarding ([CLIENT_INTEGRATION_CHECKLIST.md](CLIENT_INTEGRATION_CHECKLIST.md)), physical device validation, child acoustic validation, and production deployment hardening remain explicit prerequisite gates outside the software demo boundary.
+HOMEGUARD AI is ready for a controlled simulator-backed software demonstration (including encrypted restart recovery, authenticated RBAC, voice-reported vs parent-verified task distinction, emergency locking, and responsive parent dashboard). Client hardware/API onboarding ([CLIENT_INTEGRATION_CHECKLIST.md](../integrations/CLIENT_INTEGRATION_CHECKLIST.md)), physical device validation, child acoustic validation, and production deployment hardening remain explicit prerequisite gates outside the software demo boundary.
