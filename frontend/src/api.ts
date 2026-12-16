@@ -47,41 +47,86 @@ export class ApiRequestError extends Error {
 
 const LOCAL_HOSTS = new Set(["127.0.0.1", "localhost", "::1", "[::1]"]);
 
-export function resolveApiBaseUrl(explicitBaseUrl?: string): string {
+export interface PageOriginLike {
+  protocol?: string;
+  hostname?: string;
+}
+
+export function evaluateApiBaseUrl(
+  explicitBaseUrl?: string,
+  pageOrigin?: PageOriginLike,
+): { baseUrl: string; error: string | null } {
   const envUrl =
     (import.meta as { env?: Record<string, string | undefined> }).env
       ?.VITE_HOMEGUARD_API_BASE_URL ?? "";
   const candidate = (explicitBaseUrl ?? envUrl).trim();
+  const resolvedPage =
+    pageOrigin ?? (typeof window !== "undefined" ? window.location : undefined);
+  const pageIsHttps = resolvedPage?.protocol === "https:";
+  const pageHost = (resolvedPage?.hostname ?? "").toLowerCase();
+  const pageIsLocalHost = !pageHost || LOCAL_HOSTS.has(pageHost);
+
   if (!candidate) {
-    return "";
+    if (pageIsHttps && !pageIsLocalHost) {
+      return {
+        baseUrl: "",
+        error:
+          "HOMEGUARD backend URL is not configured (VITE_HOMEGUARD_API_BASE_URL). Set VITE_HOMEGUARD_API_BASE_URL in Vercel to your secured HTTPS HOMEGUARD backend origin.",
+      };
+    }
+    return { baseUrl: "", error: null };
   }
   let parsed: URL;
   try {
     parsed = new URL(candidate);
   } catch {
-    throw new Error("Invalid VITE_HOMEGUARD_API_BASE_URL: expected an http(s) origin.");
+    return {
+      baseUrl: "",
+      error: "Invalid VITE_HOMEGUARD_API_BASE_URL: expected an http(s) origin.",
+    };
   }
   if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
-    throw new Error("Invalid VITE_HOMEGUARD_API_BASE_URL: protocol must be http: or https:.");
+    return {
+      baseUrl: "",
+      error: "Invalid VITE_HOMEGUARD_API_BASE_URL: protocol must be http: or https:.",
+    };
   }
-  const pageIsHttps =
-    typeof window !== "undefined" && window.location?.protocol === "https:";
   if (pageIsHttps && parsed.protocol !== "https:") {
-    throw new Error("Insecure HTTP backend origin rejected when running on HTTPS.");
+    return {
+      baseUrl: "",
+      error: "Insecure HTTP backend origin rejected when running on HTTPS.",
+    };
   }
   if (pageIsHttps && LOCAL_HOSTS.has(parsed.hostname.toLowerCase())) {
-    throw new Error("Loopback backend origin cannot be used directly from an HTTPS deployment.");
+    return {
+      baseUrl: "",
+      error: "Loopback backend origin cannot be used directly from an HTTPS deployment.",
+    };
   }
-  return parsed.origin;
+  return { baseUrl: parsed.origin, error: null };
+}
+
+export function resolveApiBaseUrl(
+  explicitBaseUrl?: string,
+  pageOrigin?: PageOriginLike,
+): string {
+  const { baseUrl, error } = evaluateApiBaseUrl(explicitBaseUrl, pageOrigin);
+  if (error) {
+    throw new Error(error);
+  }
+  return baseUrl;
 }
 
 export class HomeguardDemoApiClient {
   private readonly fetchImpl: FetchLike;
   private readonly baseUrl: string;
+  readonly configurationError: string | null;
 
-  constructor(fetchImpl?: FetchLike, baseUrl?: string) {
+  constructor(fetchImpl?: FetchLike, baseUrl?: string, pageOrigin?: PageOriginLike) {
     this.fetchImpl = fetchImpl ?? ((input, init) => globalThis.fetch(input, init));
-    this.baseUrl = resolveApiBaseUrl(baseUrl);
+    const evaluated = evaluateApiBaseUrl(baseUrl, pageOrigin);
+    this.baseUrl = evaluated.baseUrl;
+    this.configurationError = evaluated.error;
   }
 
   getBaseUrl(): string {
@@ -89,6 +134,9 @@ export class HomeguardDemoApiClient {
   }
 
   private async requestJson<T>(path: string, init?: RequestInit): Promise<T> {
+    if (this.configurationError) {
+      throw new ApiRequestError(503, this.configurationError);
+    }
     const controller =
       typeof AbortController !== "undefined" && !init?.signal ? new AbortController() : null;
     const timeoutId =
@@ -286,11 +334,14 @@ export interface UpsertStepPayload {
 export class HomeguardParentApiClient {
   private readonly fetchImpl: FetchLike;
   private readonly baseUrl: string;
+  readonly configurationError: string | null;
   private csrfToken: string | null = null;
 
-  constructor(fetchImpl?: FetchLike, baseUrl?: string) {
+  constructor(fetchImpl?: FetchLike, baseUrl?: string, pageOrigin?: PageOriginLike) {
     this.fetchImpl = fetchImpl ?? ((input, init) => globalThis.fetch(input, init));
-    this.baseUrl = resolveApiBaseUrl(baseUrl);
+    const evaluated = evaluateApiBaseUrl(baseUrl, pageOrigin);
+    this.baseUrl = evaluated.baseUrl;
+    this.configurationError = evaluated.error;
   }
 
   getBaseUrl(): string {
@@ -306,6 +357,9 @@ export class HomeguardParentApiClient {
   }
 
   private async requestJson<T>(path: string, init?: RequestInit, mutate = false): Promise<T> {
+    if (this.configurationError) {
+      throw new ApiRequestError(503, this.configurationError);
+    }
     const headers: Record<string, string> = {
       "Content-Type": "application/json",
       ...((init?.headers as Record<string, string> | undefined) ?? {}),
@@ -367,6 +421,9 @@ export class HomeguardParentApiClient {
   }
 
   async fetchReadiness(): Promise<ReadinessResponse> {
+    if (this.configurationError) {
+      throw new ApiRequestError(503, this.configurationError);
+    }
     const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
     const timeoutId =
       controller !== null

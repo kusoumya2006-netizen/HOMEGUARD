@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -2664,6 +2665,24 @@ test("Vercel configurable backend origin resolution and cross-origin login clien
   );
   assert.throws(() => resolveApiBaseUrl("not-a-valid-url"), /Invalid VITE_HOMEGUARD_API_BASE_URL/);
 
+  // Unconfigured HTTPS Vercel deployment must NOT dispatch login POST to Vercel static origin
+  let fetchCalledWhenUnconfigured = false;
+  const unconfiguredClient = new HomeguardParentApiClient(
+    async () => {
+      fetchCalledWhenUnconfigured = true;
+      return new Response("", { status: 405 });
+    },
+    "",
+    { protocol: "https:", hostname: "homeguard-roan.vercel.app" },
+  );
+  assert.match(unconfiguredClient.configurationError ?? "", /VITE_HOMEGUARD_API_BASE_URL/);
+  await assert.rejects(
+    () => unconfiguredClient.login("parent", "example-pass"),
+    (err) => err?.status === 503 && /VITE_HOMEGUARD_API_BASE_URL/.test(err?.message ?? ""),
+  );
+  assert.equal(fetchCalledWhenUnconfigured, false);
+
+  // Configured HTTPS Vercel deployment sends POST directly to real backend origin
   const seen = [];
   const remoteClient = new HomeguardParentApiClient(
     async (input, init) => {
@@ -2685,9 +2704,24 @@ test("Vercel configurable backend origin resolution and cross-origin login clien
       );
     },
     "https://homeguard-hub.tailnet.ts.net/",
+    { protocol: "https:", hostname: "homeguard-roan.vercel.app" },
   );
+  assert.equal(remoteClient.configurationError, null);
   assert.equal(remoteClient.getBaseUrl(), "https://homeguard-hub.tailnet.ts.net");
   await remoteClient.login("parent", "example-pass");
   assert.equal(seen[0].url, "https://homeguard-hub.tailnet.ts.net/api/v1/auth/login");
+  assert.equal(seen[0].method, "POST");
   assert.equal(seen[0].credentials, "include");
+
+  // Verify Vercel SPA rewrite excludes /api/, /dev/, /readyz, /healthz, /assets/
+  const vercelCfg = JSON.parse(readFileSync(new URL("../vercel.json", import.meta.url), "utf8"));
+  const rewritePattern = new RegExp(`^${vercelCfg.rewrites[0].source}$`);
+  assert.equal(rewritePattern.test("/"), true);
+  assert.equal(rewritePattern.test("/home"), true);
+  assert.equal(rewritePattern.test("/settings"), true);
+  assert.equal(rewritePattern.test("/api/v1/auth/login"), false);
+  assert.equal(rewritePattern.test("/dev/simulator/door/state/front_door"), false);
+  assert.equal(rewritePattern.test("/readyz"), false);
+  assert.equal(rewritePattern.test("/healthz"), false);
+  assert.equal(rewritePattern.test("/assets/index.js"), false);
 });

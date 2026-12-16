@@ -77,28 +77,9 @@ function readTabFromHash(): DashboardTab {
 }
 
 export function App() {
-  const [configError] = useState<string | null>(() => {
-    try {
-      void new HomeguardParentApiClient();
-      return null;
-    } catch (err) {
-      return err instanceof Error ? err.message : "Invalid HOMEGUARD backend origin configuration.";
-    }
-  });
-  const devClient = useMemo(() => {
-    try {
-      return new HomeguardDemoApiClient();
-    } catch {
-      return new HomeguardDemoApiClient(undefined, "");
-    }
-  }, []);
-  const parentClient = useMemo(() => {
-    try {
-      return new HomeguardParentApiClient();
-    } catch {
-      return new HomeguardParentApiClient(undefined, "");
-    }
-  }, []);
+  const devClient = useMemo(() => new HomeguardDemoApiClient(), []);
+  const parentClient = useMemo(() => new HomeguardParentApiClient(), []);
+  const configError = parentClient.configurationError;
 
   const [activeTab, setActiveTab] = useState<DashboardTab>(() => readTabFromHash());
   const [devAvailable, setDevAvailable] = useState(true);
@@ -186,6 +167,11 @@ export function App() {
 
   const refreshSystemAndDev = useCallback(async () => {
     const startGen = pollGenRef.current;
+    if (configError) {
+      setConnectionStatus("disconnected");
+      setDevAvailable(false);
+      return;
+    }
     try {
       const ready = await parentClient.fetchReadiness();
       if (pollGenRef.current !== startGen) {
@@ -222,15 +208,19 @@ export function App() {
       if (pollGenRef.current !== startGen) {
         return;
       }
-      if (err instanceof ApiRequestError && err.status === 404) {
+      if (err instanceof ApiRequestError && (err.status === 404 || err.status === 405)) {
         setDevAvailable(false);
         setActiveTab((prev) => (prev === "diagnostics" ? "home" : prev));
       }
     }
-  }, [devClient, parentClient]);
+  }, [configError, devClient, parentClient]);
 
   const refreshParent = useCallback(
     async (includeSecondary = true) => {
+      if (configError) {
+        setConnectionStatus("disconnected");
+        return;
+      }
       const startGen = pollGenRef.current;
       try {
         const me = await parentClient.getMe();
@@ -344,7 +334,7 @@ export function App() {
         }
       }
     },
-    [briefingHorizon, clearAuthenticatedState, parentClient],
+    [briefingHorizon, clearAuthenticatedState, configError, parentClient],
   );
 
   const runCoalescedRefresh = useCallback(
@@ -627,8 +617,8 @@ export function App() {
     return (
       <SignInView
         busy={busy}
-        error={error}
-        devAvailable={devAvailable}
+        error={error ?? configError}
+        devAvailable={devAvailable && !configError}
         totpRequired={totpChallengeRequired}
         onLogin={(u, p, t) =>
           void runAction("Sign in", async () => {
