@@ -718,6 +718,7 @@ def create_app(
             CORSMiddleware,
             allow_origins=list(resolved_settings.security.cors_allowed_origins),
             allow_credentials=True,
+            allow_private_network=True,
             allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
             allow_headers=["Content-Type", "X-CSRF-Token"],
         )

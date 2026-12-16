@@ -301,6 +301,17 @@ def _build_flat_env_bridge() -> dict[str, Any]:
     data: dict[str, Any] = {}
     if app_overrides:
         data["app"] = app_overrides
+    if (
+        "HOMEGUARD_CORS_ALLOWED_ORIGINS" in os.environ
+        and "HOMEGUARD_SECURITY__CORS_ALLOWED_ORIGINS" not in os.environ
+    ):
+        raw_origins = [
+            item.strip()
+            for item in os.environ["HOMEGUARD_CORS_ALLOWED_ORIGINS"].split(",")
+            if item.strip()
+        ]
+        if raw_origins:
+            data["security"] = {"cors_allowed_origins": raw_origins}
     if "HOMEGUARD_DEV_DB_KEY_PLACEHOLDER" in os.environ:
         data["dev_db_key_placeholder"] = os.environ["HOMEGUARD_DEV_DB_KEY_PLACEHOLDER"]
     return data

@@ -94,22 +94,28 @@ def _resolve_session_cookie_attrs(
     settings: HomeguardSettings,
 ) -> tuple[Literal["lax", "strict", "none"], bool]:
     """Select cookie SameSite/Secure matching loopback HTTP vs cross-origin HTTPS."""
+    req_origin = (request.headers.get("origin") or "").strip().lower()
+    forwarded_https = request.headers.get("x-forwarded-proto", "").lower() == "https"
+    request_is_https = (
+        settings.security.tls_enabled
+        or request.url.scheme == "https"
+        or forwarded_https
+        or req_origin.startswith("https://")
+    )
+    use_cross_site_https = (
+        settings.security.has_cross_site_https_origins and request_is_https
+    )
     samesite: Literal["lax", "strict", "none"] = (
         settings.security.session_cookie_samesite
         if settings.security.session_cookie_samesite is not None
-        else ("none" if settings.security.has_cross_site_https_origins else "lax")
+        else ("none" if use_cross_site_https else "lax")
     )
     if settings.security.session_cookie_secure is not None:
         secure = settings.security.session_cookie_secure
     elif samesite == "none":
         secure = True
     else:
-        forwarded_https = request.headers.get("x-forwarded-proto", "").lower() == "https"
-        secure = bool(
-            settings.security.tls_enabled
-            or request.url.scheme == "https"
-            or forwarded_https
-        )
+        secure = bool(request_is_https and not req_origin.startswith("http://"))
     return samesite, secure
 
 

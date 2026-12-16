@@ -146,7 +146,7 @@ export class HomeguardDemoApiClient {
     try {
       const response = await this.fetchImpl(`${this.baseUrl}${path}`, {
         headers: {
-          "Content-Type": "application/json",
+          ...(init?.body !== undefined ? { "Content-Type": "application/json" } : {}),
           ...(init?.headers ?? {}),
         },
         ...(controller ? { signal: controller.signal } : {}),
@@ -166,10 +166,17 @@ export class HomeguardDemoApiClient {
       }
       return (await response.json()) as T;
     } catch (err) {
+      if (err instanceof ApiRequestError) {
+        throw err;
+      }
       if (err instanceof Error && err.name === "AbortError") {
         throw new ApiRequestError(504, "Request timed out waiting for local backend");
       }
-      throw err;
+      const target = this.baseUrl || "the local HOMEGUARD backend";
+      throw new ApiRequestError(
+        0,
+        `Unable to reach ${target}. Verify Tailscale connectivity and backend CORS configuration.`,
+      );
     } finally {
       if (timeoutId !== null) {
         globalThis.clearTimeout(timeoutId);
@@ -361,7 +368,7 @@ export class HomeguardParentApiClient {
       throw new ApiRequestError(503, this.configurationError);
     }
     const headers: Record<string, string> = {
-      "Content-Type": "application/json",
+      ...(init?.body !== undefined ? { "Content-Type": "application/json" } : {}),
       ...((init?.headers as Record<string, string> | undefined) ?? {}),
     };
     if (mutate && this.csrfToken) {
@@ -409,10 +416,17 @@ export class HomeguardParentApiClient {
       }
       return (await response.json()) as T;
     } catch (err) {
+      if (err instanceof ApiRequestError) {
+        throw err;
+      }
       if (err instanceof Error && err.name === "AbortError") {
         throw new ApiRequestError(504, "Request timed out waiting for local backend");
       }
-      throw err;
+      const target = this.baseUrl || "the local HOMEGUARD backend";
+      throw new ApiRequestError(
+        0,
+        `Unable to reach ${target}. Verify Tailscale connectivity and backend CORS configuration.`,
+      );
     } finally {
       if (timeoutId !== null) {
         globalThis.clearTimeout(timeoutId);
@@ -439,10 +453,17 @@ export class HomeguardParentApiClient {
       }
       return (await response.json()) as ReadinessResponse;
     } catch (err) {
+      if (err instanceof ApiRequestError) {
+        throw err;
+      }
       if (err instanceof Error && err.name === "AbortError") {
         throw new ApiRequestError(504, "Request timed out waiting for local backend");
       }
-      throw err;
+      const target = this.baseUrl || "the local HOMEGUARD backend";
+      throw new ApiRequestError(
+        0,
+        `Unable to reach ${target}. Verify Tailscale connectivity and backend CORS configuration.`,
+      );
     } finally {
       if (timeoutId !== null) {
         globalThis.clearTimeout(timeoutId);

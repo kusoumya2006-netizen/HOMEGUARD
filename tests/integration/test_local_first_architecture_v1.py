@@ -802,26 +802,30 @@ def test_vercel_cors_preflight_cross_origin_cookie_and_csrf_flow(tmp_path: Path)
 
     vercel_origin = "https://homeguard-roan.vercel.app"
     with TestClient(cors_app, base_url="https://hub.example.ts.net") as client:
-        # 1. Preflight allowed for trusted Vercel origin, denied for untrusted origin
+        # 1. Preflight allowed for trusted Vercel origin (incl. Private Network Access), denied evil
         preflight = client.options(
             "/api/v1/auth/login",
             headers={
                 "Origin": vercel_origin,
                 "Access-Control-Request-Method": "POST",
                 "Access-Control-Request-Headers": "Content-Type,X-CSRF-Token",
+                "Access-Control-Request-Private-Network": "true",
             },
         )
         assert preflight.status_code == 200
         assert preflight.headers.get("access-control-allow-origin") == vercel_origin
         assert preflight.headers.get("access-control-allow-credentials") == "true"
+        assert preflight.headers.get("access-control-allow-private-network") == "true"
 
         evil_preflight = client.options(
             "/api/v1/auth/login",
             headers={
                 "Origin": "https://untrusted.example.com",
                 "Access-Control-Request-Method": "POST",
+                "Access-Control-Request-Private-Network": "true",
             },
         )
+        assert evil_preflight.status_code == 400
         assert "access-control-allow-origin" not in evil_preflight.headers
 
         # 2. Invalid credentials rejected with 401 + CORS header preserved
