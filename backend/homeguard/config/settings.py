@@ -477,14 +477,70 @@ class SecuritySettings(BaseModel):
         repr=False,
         description="Optional dev/test initial password (forbidden in LOCAL_APPLIANCE).",
     )
+    cors_allowed_origins: tuple[str, ...] = Field(
+        default=(),
+        description=(
+            "Explicit trusted frontend origins (e.g. https://homeguard-roan.vercel.app) "
+            "permitted to make credentialed CORS requests; wildcards prohibited."
+        ),
+    )
+    session_cookie_samesite: Literal["lax", "strict", "none"] | None = Field(
+        default=None,
+        description=(
+            "Override session cookie SameSite policy (auto-selects 'none' for cross-site HTTPS)."
+        ),
+    )
+    session_cookie_secure: bool | None = Field(
+        default=None,
+        description="Override session cookie Secure flag (required True when SameSite='none').",
+    )
+
+    @field_validator("cors_allowed_origins")
+    @classmethod
+    def _validate_cors_origins(cls, value: tuple[str, ...]) -> tuple[str, ...]:
+        from urllib.parse import urlparse
+
+        cleaned: list[str] = []
+        for origin in value:
+            candidate = origin.strip().rstrip("/")
+            if not candidate:
+                continue
+            if candidate == "*":
+                raise ValueError("Wildcard '*' CORS origin is prohibited with session credentials.")
+            parsed = urlparse(candidate)
+            host = (parsed.hostname or "").lower()
+            if parsed.scheme not in {"http", "https"} or not host:
+                raise ValueError(f"Invalid CORS origin '{origin}': expected http(s)://host.")
+            if parsed.path not in {"", "/"} or parsed.query or parsed.fragment:
+                raise ValueError(f"CORS origin '{origin}' must not include a path or query.")
+            if parsed.scheme == "http" and host not in {"127.0.0.1", "localhost", "::1"}:
+                raise ValueError(
+                    f"Non-loopback CORS origin '{origin}' must use https://."
+                )
+            cleaned.append(f"{parsed.scheme}://{parsed.netloc}")
+        return tuple(dict.fromkeys(cleaned))
 
     @model_validator(mode="after")
-    def _validate_tls_paths(self) -> SecuritySettings:
+    def _validate_tls_and_cookie_settings(self) -> SecuritySettings:
         if self.tls_enabled and (self.tls_cert_path is None or self.tls_key_path is None):
             raise ValueError(
                 "tls_cert_path and tls_key_path are required when security.tls_enabled is True."
             )
+        if self.session_cookie_samesite == "none" and self.session_cookie_secure is False:
+            raise ValueError("session_cookie_samesite='none' requires Secure cookies.")
         return self
+
+    @property
+    def has_cross_site_https_origins(self) -> bool:
+        """Return True when any configured CORS origin is a non-loopback HTTPS frontend."""
+        from urllib.parse import urlparse
+
+        for origin in self.cors_allowed_origins:
+            parsed = urlparse(origin)
+            host = (parsed.hostname or "").lower()
+            if parsed.scheme == "https" and host not in {"127.0.0.1", "localhost", "::1"}:
+                return True
+        return False
 
 
 class GmailSettings(BaseModel):

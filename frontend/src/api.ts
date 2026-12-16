@@ -45,13 +45,47 @@ export class ApiRequestError extends Error {
   }
 }
 
+const LOCAL_HOSTS = new Set(["127.0.0.1", "localhost", "::1", "[::1]"]);
+
+export function resolveApiBaseUrl(explicitBaseUrl?: string): string {
+  const envUrl =
+    (import.meta as { env?: Record<string, string | undefined> }).env
+      ?.VITE_HOMEGUARD_API_BASE_URL ?? "";
+  const candidate = (explicitBaseUrl ?? envUrl).trim();
+  if (!candidate) {
+    return "";
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(candidate);
+  } catch {
+    throw new Error("Invalid VITE_HOMEGUARD_API_BASE_URL: expected an http(s) origin.");
+  }
+  if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
+    throw new Error("Invalid VITE_HOMEGUARD_API_BASE_URL: protocol must be http: or https:.");
+  }
+  const pageIsHttps =
+    typeof window !== "undefined" && window.location?.protocol === "https:";
+  if (pageIsHttps && parsed.protocol !== "https:") {
+    throw new Error("Insecure HTTP backend origin rejected when running on HTTPS.");
+  }
+  if (pageIsHttps && LOCAL_HOSTS.has(parsed.hostname.toLowerCase())) {
+    throw new Error("Loopback backend origin cannot be used directly from an HTTPS deployment.");
+  }
+  return parsed.origin;
+}
+
 export class HomeguardDemoApiClient {
   private readonly fetchImpl: FetchLike;
   private readonly baseUrl: string;
 
-  constructor(fetchImpl?: FetchLike, baseUrl = "") {
+  constructor(fetchImpl?: FetchLike, baseUrl?: string) {
     this.fetchImpl = fetchImpl ?? ((input, init) => globalThis.fetch(input, init));
-    this.baseUrl = baseUrl;
+    this.baseUrl = resolveApiBaseUrl(baseUrl);
+  }
+
+  getBaseUrl(): string {
+    return this.baseUrl;
   }
 
   private async requestJson<T>(path: string, init?: RequestInit): Promise<T> {
@@ -254,9 +288,13 @@ export class HomeguardParentApiClient {
   private readonly baseUrl: string;
   private csrfToken: string | null = null;
 
-  constructor(fetchImpl?: FetchLike, baseUrl = "") {
+  constructor(fetchImpl?: FetchLike, baseUrl?: string) {
     this.fetchImpl = fetchImpl ?? ((input, init) => globalThis.fetch(input, init));
-    this.baseUrl = baseUrl;
+    this.baseUrl = resolveApiBaseUrl(baseUrl);
+  }
+
+  getBaseUrl(): string {
+    return this.baseUrl;
   }
 
   setCsrfToken(token: string | null): void {

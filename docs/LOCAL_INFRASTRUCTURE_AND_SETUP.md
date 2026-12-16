@@ -60,6 +60,11 @@ bash scripts/build_macos_app.sh
 open dist/HOMEGUARD.app
 ```
 
+### Vercel Frontend Connection (`https://homeguard-roan.vercel.app`)
+HOMEGUARD's backend stays local on your home host (SQLCipher DB, Ollama Qwen3, Home Assistant, QNAP NAS). Do not expose `127.0.0.1:8443` directly to the public internet without TLS + authenticated private ingress (for example **Tailscale Serve/Private Access** or **Cloudflare Tunnel + Zero Trust Access**):
+- **Vercel (`frontend` root directory)**: set `VITE_HOMEGUARD_API_BASE_URL=https://<your-secured-homeguard-backend-origin>`
+- **Local FastAPI backend**: set `HOMEGUARD_SECURITY__CORS_ALLOWED_ORIGINS='["https://homeguard-roan.vercel.app"]'` (backend automatically issues `SameSite=None; Secure` session cookies across the HTTPS origin).
+
 ### Integration Gateway & Host Network Hardening
 - `HOMEGUARD_GATEWAY__OFFLINE_MODE=false` (set `true` or toggle in **Settings** for strict zero-egress offline operation)
 - `HOMEGUARD_GATEWAY__ALLOWED_EXTERNAL_HOSTS=["accounts.google.com","oauth2.googleapis.com","gmail.googleapis.com"]`

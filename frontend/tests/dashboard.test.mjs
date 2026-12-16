@@ -6,7 +6,11 @@ import {
   createSingleFlightRunner,
   isSnapshotStale,
 } from "../node_modules/.tmp-test-dist/actionGuard.js";
-import { HomeguardDemoApiClient, HomeguardParentApiClient } from "../node_modules/.tmp-test-dist/api.js";
+import {
+  HomeguardDemoApiClient,
+  HomeguardParentApiClient,
+  resolveApiBaseUrl,
+} from "../node_modules/.tmp-test-dist/api.js";
 import { ClockPanel } from "../node_modules/.tmp-test-dist/ClockPanel.js";
 import { formatClockParts } from "../node_modules/.tmp-test-dist/formatters.js";
 import { buildQrSvgPath, encodeQrMatrix } from "../node_modules/.tmp-test-dist/qrCode.js";
@@ -2650,4 +2654,40 @@ test("Proactive Household Intelligence briefing, recommendation confirmation, Op
   assert.equal(reqs[2].url, "/api/v1/nas/status");
   assert.equal(reqs[3].url, "/api/v1/nas/sync-backups");
   assert.equal(reqs[3].csrf, "csrf-pro");
+});
+
+test("Vercel configurable backend origin resolution and cross-origin login client dispatch", async () => {
+  assert.equal(resolveApiBaseUrl(""), "");
+  assert.equal(
+    resolveApiBaseUrl("https://homeguard-hub.tailnet.ts.net/"),
+    "https://homeguard-hub.tailnet.ts.net",
+  );
+  assert.throws(() => resolveApiBaseUrl("not-a-valid-url"), /Invalid VITE_HOMEGUARD_API_BASE_URL/);
+
+  const seen = [];
+  const remoteClient = new HomeguardParentApiClient(
+    async (input, init) => {
+      seen.push({ url: input, method: init?.method, credentials: init?.credentials });
+      return new Response(
+        JSON.stringify({
+          account_id: "acct-parent",
+          username: "parent",
+          role: "ADMIN_PARENT",
+          csrf_token: "csrf-remote",
+          step_up_valid: true,
+          totp_enabled: false,
+          totp_required: false,
+          totp_enrollment_pending: false,
+          totp_status: "NOT_ENROLLED",
+          caregiver_accounts_enabled: true,
+        }),
+        { status: 200 },
+      );
+    },
+    "https://homeguard-hub.tailnet.ts.net/",
+  );
+  assert.equal(remoteClient.getBaseUrl(), "https://homeguard-hub.tailnet.ts.net");
+  await remoteClient.login("parent", "example-pass");
+  assert.equal(seen[0].url, "https://homeguard-hub.tailnet.ts.net/api/v1/auth/login");
+  assert.equal(seen[0].credentials, "include");
 });

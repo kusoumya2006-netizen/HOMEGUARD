@@ -14,6 +14,7 @@ from pathlib import Path
 
 import uvicorn
 from fastapi import FastAPI, Request, Response, status
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from speech_worker import SpeechWorkerService
@@ -711,6 +712,15 @@ def create_app(
         @app.get("/", include_in_schema=False)
         async def serve_built_frontend_root() -> FileResponse:
             return FileResponse(index_file)
+
+    if resolved_settings.security.cors_allowed_origins:
+        app.add_middleware(
+            CORSMiddleware,
+            allow_origins=list(resolved_settings.security.cors_allowed_origins),
+            allow_credentials=True,
+            allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+            allow_headers=["Content-Type", "X-CSRF-Token"],
+        )
 
     return app
 

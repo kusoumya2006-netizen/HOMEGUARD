@@ -65,13 +65,40 @@ function readTabFromHash(): DashboardTab {
   if (typeof window === "undefined") {
     return "home";
   }
-  const raw = window.location.hash.replace(/^#\/?/, "").trim() as DashboardTab;
-  return VALID_TABS.has(raw) ? raw : "home";
+  const hashRaw = window.location.hash.replace(/^#\/?/, "").trim() as DashboardTab;
+  if (VALID_TABS.has(hashRaw)) {
+    return hashRaw;
+  }
+  const pathRaw = window.location.pathname.replace(/^\/+|\/+$/g, "").trim() as DashboardTab;
+  if (VALID_TABS.has(pathRaw)) {
+    return pathRaw;
+  }
+  return "home";
 }
 
 export function App() {
-  const devClient = useMemo(() => new HomeguardDemoApiClient(), []);
-  const parentClient = useMemo(() => new HomeguardParentApiClient(), []);
+  const [configError] = useState<string | null>(() => {
+    try {
+      void new HomeguardParentApiClient();
+      return null;
+    } catch (err) {
+      return err instanceof Error ? err.message : "Invalid HOMEGUARD backend origin configuration.";
+    }
+  });
+  const devClient = useMemo(() => {
+    try {
+      return new HomeguardDemoApiClient();
+    } catch {
+      return new HomeguardDemoApiClient(undefined, "");
+    }
+  }, []);
+  const parentClient = useMemo(() => {
+    try {
+      return new HomeguardParentApiClient();
+    } catch {
+      return new HomeguardParentApiClient(undefined, "");
+    }
+  }, []);
 
   const [activeTab, setActiveTab] = useState<DashboardTab>(() => readTabFromHash());
   const [devAvailable, setDevAvailable] = useState(true);
@@ -166,11 +193,22 @@ export function App() {
       }
       setReadiness(ready);
       setConnectionStatus("connected");
-    } catch {
+    } catch (err) {
       if (pollGenRef.current !== startGen) {
         return;
       }
       setConnectionStatus("disconnected");
+      if (
+        err instanceof ApiRequestError &&
+        err.status === 404 &&
+        typeof window !== "undefined" &&
+        window.location.protocol === "https:" &&
+        !parentClient.getBaseUrl()
+      ) {
+        setError(
+          "No HOMEGUARD backend origin configured (VITE_HOMEGUARD_API_BASE_URL). Configure a secured HTTPS origin for your HOMEGUARD hub.",
+        );
+      }
     }
 
     try {
@@ -374,7 +412,8 @@ export function App() {
       setSseConnected(false);
       return;
     }
-    const source = new EventSource("/api/v1/events/stream", { withCredentials: true });
+    const streamUrl = `${parentClient.getBaseUrl()}/api/v1/events/stream`;
+    const source = new EventSource(streamUrl, { withCredentials: true });
     source.onopen = () => {
       setSseConnected(true);
       void runCoalescedRefresh(true);
@@ -417,7 +456,7 @@ export function App() {
       source.close();
       setSseConnected(false);
     };
-  }, [accountId, enrollmentPending, runCoalescedRefresh]);
+  }, [accountId, enrollmentPending, parentClient, runCoalescedRefresh]);
 
   const runAction = useCallback(
     async (label: string, fn: () => Promise<unknown>): Promise<boolean> => {
@@ -724,9 +763,9 @@ export function App() {
           </div>
         ) : null}
 
-        {error ? (
+        {error ?? configError ? (
           <div className="hg-alert-banner hg-alert-banner-warn" role="alert" style={{ marginBottom: "1rem" }}>
-            <span>{error}</span>
+            <span>{error ?? configError}</span>
             <button type="button" className="hg-btn hg-btn-ghost" onClick={() => setError(null)}>
               Dismiss notice
             </button>

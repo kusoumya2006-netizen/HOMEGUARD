@@ -785,3 +785,94 @@ def test_proactive_household_intelligence_briefings_recommendations_and_confirma
             client.get("/api/v1/household/overview", headers=admin_headers).json()["chores"]
         )
         assert after_chores == before_chores + 2
+
+
+def test_vercel_cors_preflight_cross_origin_cookie_and_csrf_flow(tmp_path: Path) -> None:
+    """Verify explicit CORS allowlist, SameSite=None;Secure cookie, CSRF, and logout."""
+    with pytest.raises(ValidationError, match="Wildcard"):
+        SecuritySettings(cors_allowed_origins=("*",))
+    with pytest.raises(ValidationError, match="must use https://"):
+        SecuritySettings(cors_allowed_origins=("http://homeguard-roan.vercel.app",))
+
+    settings = _build_settings(tmp_path)
+    sec = settings.security.model_copy(
+        update={"cors_allowed_origins": ("https://homeguard-roan.vercel.app",)}
+    )
+    cors_app = create_app(settings.model_copy(update={"security": sec}))
+
+    vercel_origin = "https://homeguard-roan.vercel.app"
+    with TestClient(cors_app, base_url="https://hub.example.ts.net") as client:
+        # 1. Preflight allowed for trusted Vercel origin, denied for untrusted origin
+        preflight = client.options(
+            "/api/v1/auth/login",
+            headers={
+                "Origin": vercel_origin,
+                "Access-Control-Request-Method": "POST",
+                "Access-Control-Request-Headers": "Content-Type,X-CSRF-Token",
+            },
+        )
+        assert preflight.status_code == 200
+        assert preflight.headers.get("access-control-allow-origin") == vercel_origin
+        assert preflight.headers.get("access-control-allow-credentials") == "true"
+
+        evil_preflight = client.options(
+            "/api/v1/auth/login",
+            headers={
+                "Origin": "https://untrusted.example.com",
+                "Access-Control-Request-Method": "POST",
+            },
+        )
+        assert "access-control-allow-origin" not in evil_preflight.headers
+
+        # 2. Invalid credentials rejected with 401 + CORS header preserved
+        bad_login = client.post(
+            "/api/v1/auth/login",
+            headers={"Origin": vercel_origin},
+            json={"username": "parent", "password": "WrongPassword!"},
+        )
+        assert bad_login.status_code == 401
+        assert bad_login.headers.get("access-control-allow-origin") == vercel_origin
+
+        # 3. Valid login sets SameSite=None + Secure session cookie and requires CSRF for mutations
+        ok_login = client.post(
+            "/api/v1/auth/login",
+            headers={"Origin": vercel_origin},
+            json={"username": "parent", "password": "DevPassword123!"},
+        )
+        assert ok_login.status_code == 200
+        set_cookie_hdr = ok_login.headers.get("set-cookie", "").lower()
+        assert "samesite=none" in set_cookie_hdr
+        assert "secure" in set_cookie_hdr
+        assert "httponly" in set_cookie_hdr
+        csrf_token = ok_login.json()["csrf_token"]
+
+        # Protected read & CSRF-enforced mutation succeed across origin
+        assert (
+            client.get("/api/v1/auth/me", headers={"Origin": vercel_origin}).status_code == 200
+        )
+        assert (
+            client.post(
+                "/api/v1/household/chores",
+                headers={"Origin": vercel_origin},
+                json={"title": "Blocked without CSRF", "assigned_member_name": "Leo"},
+            ).status_code
+            == 403
+        )
+        assert (
+            client.post(
+                "/api/v1/household/chores",
+                headers={"Origin": vercel_origin, "X-CSRF-Token": csrf_token},
+                json={"title": "Pack backpack", "assigned_member_name": "Leo"},
+            ).status_code
+            == 201
+        )
+
+        # Logout clears cookie with matching SameSite=None; Secure
+        out = client.post(
+            "/api/v1/auth/logout",
+            headers={"Origin": vercel_origin, "X-CSRF-Token": csrf_token},
+        )
+        assert out.status_code == 200
+        del_cookie_hdr = out.headers.get("set-cookie", "").lower()
+        assert "samesite=none" in del_cookie_hdr
+        assert "secure" in del_cookie_hdr

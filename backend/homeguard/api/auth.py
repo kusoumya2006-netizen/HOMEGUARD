@@ -89,6 +89,30 @@ def _client_ip(request: Request) -> str:
     return request.client.host if request.client is not None else "127.0.0.1"
 
 
+def _resolve_session_cookie_attrs(
+    request: Request,
+    settings: HomeguardSettings,
+) -> tuple[Literal["lax", "strict", "none"], bool]:
+    """Select cookie SameSite/Secure matching loopback HTTP vs cross-origin HTTPS."""
+    samesite: Literal["lax", "strict", "none"] = (
+        settings.security.session_cookie_samesite
+        if settings.security.session_cookie_samesite is not None
+        else ("none" if settings.security.has_cross_site_https_origins else "lax")
+    )
+    if settings.security.session_cookie_secure is not None:
+        secure = settings.security.session_cookie_secure
+    elif samesite == "none":
+        secure = True
+    else:
+        forwarded_https = request.headers.get("x-forwarded-proto", "").lower() == "https"
+        secure = bool(
+            settings.security.tls_enabled
+            or request.url.scheme == "https"
+            or forwarded_https
+        )
+    return samesite, secure
+
+
 def _audit_auth_event(
     repo: AuthRepository,
     *,
@@ -321,12 +345,13 @@ async def login(
         grant_step_up=True,
         totp_enrollment_pending=enrollment_pending,
     )
+    cookie_samesite, cookie_secure = _resolve_session_cookie_attrs(request, settings)
     response.set_cookie(
         key=SESSION_COOKIE_NAME,
         value=session.session_id,
         httponly=True,
-        samesite="lax",
-        secure=settings.security.tls_enabled,
+        samesite=cookie_samesite,
+        secure=cookie_secure,
         path="/",
     )
     await asyncio.to_thread(
@@ -450,7 +475,14 @@ async def logout(
     pending_store = _get_pending_totp_store(request)
     pending_store.discard(session.account_id)
     store.revoke_session(session.session_id)
-    response.delete_cookie(key=SESSION_COOKIE_NAME, path="/")
+    settings: HomeguardSettings = request.app.state.settings
+    cookie_samesite, cookie_secure = _resolve_session_cookie_attrs(request, settings)
+    response.delete_cookie(
+        key=SESSION_COOKIE_NAME,
+        path="/",
+        samesite=cookie_samesite,
+        secure=cookie_secure,
+    )
     await asyncio.to_thread(
         _audit_auth_event,
         repo,
