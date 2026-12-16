@@ -487,6 +487,191 @@ class SecuritySettings(BaseModel):
         return self
 
 
+class GmailSettings(BaseModel):
+    """Local-first read-only Gmail OAuth 2.0 and weekly routine intelligence settings."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    client_id: str | None = Field(
+        default=None,
+        description="Google OAuth 2.0 client_id configured by the parent.",
+    )
+    client_secret: SecretStr | None = Field(
+        default=None,
+        exclude=True,
+        repr=False,
+        description="Optional Google OAuth 2.0 client_secret (never serialized or logged).",
+    )
+    redirect_uri: str = Field(
+        default="http://127.0.0.1:5173/gmail-callback",
+        min_length=8,
+        max_length=256,
+        description="OAuth 2.0 callback URI registered in Google Cloud Console.",
+    )
+    max_messages_per_sync: int = Field(
+        default=25,
+        ge=1,
+        le=100,
+        description="Maximum Gmail messages fetched per parent-initiated sync.",
+    )
+    sync_lookback_days: int = Field(
+        default=14,
+        ge=1,
+        le=60,
+        description="Gmail search window in days for recent household/school updates.",
+    )
+    request_timeout_sec: float = Field(
+        default=10.0,
+        ge=1.0,
+        le=30.0,
+        description="Bounded HTTPS timeout in seconds for OAuth & Gmail read requests.",
+    )
+
+    @property
+    def oauth_configured(self) -> bool:
+        """Return True when a Google OAuth 2.0 client_id has been configured."""
+        return bool(self.client_id and self.client_id.strip())
+
+
+class HomeAssistantSettings(BaseModel):
+    """Local Home Assistant REST integration configuration (host/LAN only)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: bool = Field(
+        default=False,
+        description="Enable live Home Assistant REST polling & capability-checked controls.",
+    )
+    base_url: str | None = Field(
+        default=None,
+        description="Local Home Assistant base URL (e.g. http://127.0.0.1:8123 or LAN host).",
+    )
+    token: SecretStr | None = Field(
+        default=None,
+        exclude=True,
+        repr=False,
+        description="Long-lived Home Assistant token (never logged or returned to UI).",
+    )
+    verify_tls: bool = Field(default=True)
+    request_timeout_sec: float = Field(default=5.0, ge=1.0, le=30.0)
+
+
+class LocalAiSettings(BaseModel):
+    """Local Ollama + Qwen inference configuration (cloud LLM URLs rejected)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    provider: Literal["ollama", "deterministic_fallback"] = Field(
+        default="ollama",
+        description="Local model provider; degrades to deterministic fallback when offline.",
+    )
+    ollama_base_url: str = Field(
+        default="http://127.0.0.1:11434",
+        description="Loopback or private LAN Ollama server base URL.",
+    )
+    model_name: str = Field(
+        default="qwen3:8b",
+        min_length=2,
+        max_length=128,
+        description="Local Ollama Qwen3 model tag (e.g. qwen3:8b, qwen3:4b, qwen3).",
+    )
+    use_apple_gpu: bool = Field(
+        default=True,
+        description="Enable Apple Silicon Metal GPU offload when running on macOS arm64.",
+    )
+    request_timeout_sec: float = Field(default=12.0, ge=1.0, le=60.0)
+
+    @field_validator("ollama_base_url")
+    @classmethod
+    def _reject_public_cloud_llm_urls(cls, value: str) -> str:
+        from urllib.parse import urlparse
+
+        parsed = urlparse(value.strip())
+        host = (parsed.hostname or "").lower()
+        if parsed.scheme not in {"http", "https"} or not host:
+            raise ValueError("ollama_base_url must be a valid local HTTP/HTTPS URL.")
+        if host not in {"localhost", "127.0.0.1", "::1"}:
+            try:
+                ip = ipaddress.ip_address(host)
+                if not (ip.is_loopback or ip.is_private):
+                    raise ValueError(
+                        "Public external LLM endpoints are prohibited; use loopback or private LAN."
+                    )
+            except ValueError as exc:
+                if not host.endswith(".local"):
+                    raise ValueError(
+                        "Public external LLM hostnames are prohibited; use loopback or .local LAN."
+                    ) from exc
+        return value.strip().rstrip("/")
+
+
+class IntegrationGatewaySettings(BaseModel):
+    """Default-deny outbound Integration Gateway policy."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    offline_mode: bool = Field(
+        default=False,
+        description="Explicit parent/operator offline kill-switch blocking all external egress.",
+    )
+    allow_outbound_integrations: bool = Field(
+        default=True,
+        description="Permit only explicitly allowlisted external endpoints when online.",
+    )
+    allowed_external_hosts: tuple[str, ...] = Field(
+        default=(
+            "accounts.google.com",
+            "oauth2.googleapis.com",
+            "gmail.googleapis.com",
+        ),
+        description="Strictly allowlisted external integration hostnames.",
+    )
+
+
+class QnapNasSettings(BaseModel):
+    """Optional QNAP NAS TS-231P LAN mount & least-privilege household vault config."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: bool = Field(
+        default=False,
+        description="Enable QNAP NAS encrypted backup sync & household vault indexing.",
+    )
+    mount_path: Path | None = Field(
+        default=None,
+        description="Local macOS SMB/NFS mount point (e.g. /Volumes/HomeguardVault).",
+    )
+    host: str | None = Field(
+        default=None,
+        description="Private LAN IP or .local hostname of QNAP TS-231P (never public internet).",
+    )
+    share_name: str = Field(default="HomeguardVault", min_length=1, max_length=64)
+    dedicated_account: str = Field(
+        default="homeguard_backup",
+        min_length=2,
+        max_length=64,
+        description="Least-privilege NAS SMB account dedicated to HOMEGUARD.",
+    )
+
+    @field_validator("host")
+    @classmethod
+    def _validate_private_nas_host(cls, value: str | None) -> str | None:
+        if value is None or not value.strip():
+            return None
+        candidate = value.strip().lower()
+        if candidate in {"localhost", "127.0.0.1", "::1"} or candidate.endswith(".local"):
+            return candidate
+        try:
+            ip = ipaddress.ip_address(candidate)
+            if ip.is_loopback or ip.is_private:
+                return candidate
+        except ValueError:
+            pass
+        raise ValueError(
+            "QNAP NAS host must be a private LAN IP, loopback address, or .local hostname."
+        )
+
+
 class HomeguardSettings(BaseSettings):
     """Top-level validated settings for HOMEGUARD AI."""
 
@@ -503,6 +688,11 @@ class HomeguardSettings(BaseSettings):
     persistence: PersistenceSettings = Field(default_factory=PersistenceSettings)
     adapters: AdaptersSettings = Field(default_factory=AdaptersSettings)
     security: SecuritySettings = Field(default_factory=SecuritySettings)
+    gmail: GmailSettings = Field(default_factory=GmailSettings)
+    home_assistant: HomeAssistantSettings = Field(default_factory=HomeAssistantSettings)
+    local_ai: LocalAiSettings = Field(default_factory=LocalAiSettings)
+    gateway: IntegrationGatewaySettings = Field(default_factory=IntegrationGatewaySettings)
+    nas: QnapNasSettings = Field(default_factory=QnapNasSettings)
     dev_db_key_placeholder: SecretStr | None = Field(default=None, exclude=True, repr=False)
     config_file: Path | None = Field(default=None, exclude=True)
 

@@ -17,6 +17,11 @@ import {
 } from "../node_modules/.tmp-test-dist/ParentPortalView.js";
 import { HomeView } from "../node_modules/.tmp-test-dist/HomeView.js";
 import { RoutineView } from "../node_modules/.tmp-test-dist/RoutineView.js";
+import { WeeklyIntelligenceSection } from "../node_modules/.tmp-test-dist/WeeklyIntelligenceSection.js";
+import { FamilyView } from "../node_modules/.tmp-test-dist/FamilyView.js";
+import { OperationsView } from "../node_modules/.tmp-test-dist/OperationsView.js";
+import { ResourcesView } from "../node_modules/.tmp-test-dist/ResourcesView.js";
+import { CompanionView } from "../node_modules/.tmp-test-dist/CompanionView.js";
 import { SafetyView } from "../node_modules/.tmp-test-dist/SafetyView.js";
 import { ActivityView } from "../node_modules/.tmp-test-dist/ActivityView.js";
 import {
@@ -2022,4 +2027,627 @@ test("ExperienceCentreView, HomeguardGuideDrawer, and DataPrivacyCentre render &
   assert.match(clientCalls[3].url, /\/api\/v1\/routines\/routine-custom\/archive$/);
   assert.equal(clientCalls[4].method, "DELETE");
   assert.match(clientCalls[5].url, /\/api\/v1\/privacy\/overview$/);
+});
+
+test("stabilization regressions: fetchReadiness timeout, multi-routine selector, and offline simulator health", async () => {
+  const timeoutClient = new HomeguardParentApiClient(async () => {
+    const err = new Error("aborted");
+    err.name = "AbortError";
+    throw err;
+  });
+  await assert.rejects(
+    () => timeoutClient.fetchReadiness(),
+    /Request timed out waiting for local backend/,
+  );
+
+  const multiRoutineHtml = renderToStaticMarkup(
+    createElement(RoutineView, {
+      role: "ADMIN_PARENT",
+      snapshot: null,
+      routines: [
+        {
+          id: "routine-after-school-1",
+          child_id: "child-demo-1",
+          name: "Afternoon Secondary",
+          window_start_local: "14:00",
+          window_end_local: "18:00",
+          cutoff_local: "20:00",
+          active: false,
+          steps: [
+            {
+              id: "step-sec-1",
+              step_order: 1,
+              title: "Secondary task",
+              prompt_template: "Secondary prompt",
+              verification_mode: "CHILD_REPORTED",
+              is_blocking: false,
+              reminder_interval_sec: 180,
+              max_reminders: 3,
+              sensor_id: null,
+              expected_sensor_event: null,
+              established_physical_fact: null,
+            },
+          ],
+        },
+        {
+          id: "routine-demo-arrival",
+          child_id: "child-demo-1",
+          name: "After-School Routine",
+          window_start_local: "15:00",
+          window_end_local: "20:00",
+          cutoff_local: "20:30",
+          active: true,
+          steps: [
+            {
+              id: "step-1",
+              step_order: 1,
+              title: "Put backpack away",
+              prompt_template: "Put your backpack away.",
+              verification_mode: "CHILD_REPORTED",
+              is_blocking: false,
+              reminder_interval_sec: 180,
+              max_reminders: 3,
+              sensor_id: null,
+              expected_sensor_event: null,
+              established_physical_fact: null,
+            },
+          ],
+        },
+      ],
+      busy: false,
+      onPauseSession: () => {},
+      onResumeSession: () => {},
+      onOverrideStep: () => {},
+      onSaveStep: async () => true,
+    }),
+  );
+  assert.match(multiRoutineHtml, /Select household routine/);
+  assert.match(multiRoutineHtml, /Put backpack away/);
+  assert.doesNotMatch(multiRoutineHtml, /Secondary task<\/span>/);
+  assert.match(multiRoutineHtml, /Afternoon Secondary \(Archived\)/);
+
+  const offlineDoorHomeHtml = renderToStaticMarkup(
+    createElement(HomeView, {
+      snapshot: null,
+      routines: [
+        {
+          id: "routine-after-school-1",
+          child_id: "child-demo-1",
+          name: "Afternoon Secondary",
+          window_start_local: "14:00",
+          window_end_local: "18:00",
+          cutoff_local: "20:00",
+          active: false,
+          steps: [
+            {
+              id: "step-sec-1",
+              step_order: 1,
+              title: "Wrong secondary step",
+              prompt_template: "Secondary prompt",
+              verification_mode: "CHILD_REPORTED",
+              is_blocking: false,
+              reminder_interval_sec: 180,
+              max_reminders: 3,
+              sensor_id: null,
+              expected_sensor_event: null,
+              established_physical_fact: null,
+            },
+          ],
+        },
+        {
+          id: "routine-demo-arrival",
+          child_id: "child-demo-1",
+          name: "After-School Routine",
+          window_start_local: "15:00",
+          window_end_local: "20:00",
+          cutoff_local: "20:30",
+          active: true,
+          steps: [
+            {
+              id: "step-1",
+              step_order: 1,
+              title: "Primary home step",
+              prompt_template: "Primary prompt",
+              verification_mode: "CHILD_REPORTED",
+              is_blocking: false,
+              reminder_interval_sec: 180,
+              max_reminders: 3,
+              sensor_id: null,
+              expected_sensor_event: null,
+              established_physical_fact: null,
+            },
+          ],
+        },
+      ],
+      door: {
+        adapter_id: "simulator-door-1",
+        door_id: "front_door",
+        door_state: "CLOSED",
+        health_state: "OFFLINE",
+        connected: false,
+        last_heartbeat_utc: null,
+        active_session_cooldown: false,
+        latest_door_event: null,
+      },
+      readiness: null,
+      busy: false,
+      onConfirmArrival: () => {},
+      onAckEmergency: () => {},
+      onNavigate: () => {},
+    }),
+  );
+  assert.match(offlineDoorHomeHtml, /Primary home step/);
+  assert.doesNotMatch(offlineDoorHomeHtml, /Wrong secondary step/);
+  assert.match(offlineDoorHomeHtml, /Offline \(Simulated\)/);
+});
+
+test("WeeklyIntelligenceSection and Gmail API client render proposals, conflicts, & CSRF calls", async () => {
+  const weeklyHtml = renderToStaticMarkup(
+    createElement(WeeklyIntelligenceSection, {
+      gmailStatus: {
+        oauth_configured: true,
+        required_scope: "https://www.googleapis.com/auth/gmail.readonly",
+        redirect_uri: "http://127.0.0.1:5173/gmail-callback",
+        setup_requirements: ["HOMEGUARD_GMAIL__CLIENT_ID"],
+        status: "CONNECTED",
+        granted_scope: "https://www.googleapis.com/auth/gmail.readonly",
+        token_expires_at_utc: "2026-12-16T11:00:00Z",
+        account_hint: null,
+        last_sync_at_utc: "2026-12-16T10:00:00Z",
+        last_sync_status: "synced_3_messages_2_new",
+        last_error_code: null,
+      },
+      weeklyPlan: {
+        grouped_by_weekday: {
+          MONDAY: [
+            {
+              id: "gtask-1",
+              source_message_id: "msg-1",
+              source_reference: "gmail:msg-1 | From: coach@club.org | Subject: Soccer",
+              title: "Weekly Soccer Practice",
+              description: "Soccer practice every Monday at 4:00 PM.",
+              category: "EXTRACURRICULAR",
+              activity_kind: "SCHEDULED_ACTIVITY",
+              weekday: "MONDAY",
+              due_date_local: null,
+              scheduled_time_local: "16:00",
+              duration_minutes: 45,
+              recurrence: "WEEKLY",
+              confidence: "HIGH",
+              ambiguity_note: null,
+              status: "PROPOSED",
+              approved_routine_id: null,
+              approved_step_id: null,
+              extracted_at_utc: "2026-12-16T10:00:00Z",
+              reviewed_at_utc: null,
+            },
+          ],
+          TUESDAY: [],
+          WEDNESDAY: [],
+          THURSDAY: [],
+          FRIDAY: [],
+          SATURDAY: [],
+          SUNDAY: [],
+          UNSCHEDULED: [],
+        },
+        pending_approvals: [
+          {
+            id: "gtask-1",
+            source_message_id: "msg-1",
+            source_reference: "gmail:msg-1 | From: coach@club.org | Subject: Soccer",
+            title: "Weekly Soccer Practice",
+            description: "Soccer practice every Monday at 4:00 PM.",
+            category: "EXTRACURRICULAR",
+            activity_kind: "SCHEDULED_ACTIVITY",
+            weekday: "MONDAY",
+            due_date_local: null,
+            scheduled_time_local: "16:00",
+            duration_minutes: 45,
+            recurrence: "WEEKLY",
+            confidence: "HIGH",
+            ambiguity_note: null,
+            status: "PROPOSED",
+            approved_routine_id: null,
+            approved_step_id: null,
+            extracted_at_utc: "2026-12-16T10:00:00Z",
+            reviewed_at_utc: null,
+          },
+        ],
+        approved_tasks: [],
+        recurring_tasks: [],
+        conflicts: [
+          {
+            weekday: "MONDAY",
+            task_a_id: "gtask-1",
+            task_a_title: "Weekly Soccer Practice",
+            task_b_id: "gtask-2",
+            task_b_title: "Piano Lesson",
+            time_range: "16:15–16:45",
+            reason: "'Weekly Soccer Practice' and 'Piano Lesson' overlap on Monday.",
+          },
+        ],
+        suggestions: [],
+      },
+      routines: [
+        {
+          id: "routine-demo-arrival",
+          child_id: "child-demo-1",
+          name: "After-School Routine",
+          window_start_local: "14:00",
+          window_end_local: "19:00",
+          cutoff_local: "20:30",
+          active: true,
+          steps: [],
+        },
+      ],
+      stepUpValid: true,
+      busy: false,
+      onStartGmailOAuth: () => {},
+      onCompleteGmailOAuth: async () => true,
+      onDisconnectGmail: () => {},
+      onSyncGmail: () => {},
+      onEditTask: async () => true,
+      onApproveTask: () => {},
+      onRejectTask: () => {},
+    }),
+  );
+
+  assert.match(weeklyHtml, /Gmail: CONNECTED/);
+  assert.match(weeklyHtml, /Schedule conflicts detected \(1\)/);
+  assert.match(weeklyHtml, /Pending Parent Approvals \(1\)/);
+  assert.match(weeklyHtml, /Weekly Soccer Practice/);
+  assert.match(weeklyHtml, /Confidence: HIGH/);
+  assert.match(weeklyHtml, /Approve into routine/);
+  assert.match(weeklyHtml, /Weekly Routine Preview/);
+
+  const calls = [];
+  const client = new HomeguardParentApiClient(
+    async (input, init) => {
+      calls.push({
+        url: String(input),
+        method: init?.method ?? "GET",
+        csrf: new Headers(init?.headers).get("X-CSRF-Token"),
+      });
+      return new Response(JSON.stringify({ ok: true }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    },
+    "http://127.0.0.1:8443",
+  );
+  client.setCsrfToken("csrf-gmail");
+  await client.getGmailStatus();
+  await client.syncGmailMessages();
+  await client.editProposedTask("gtask-1", { weekday: "TUESDAY" });
+  await client.approveProposedTask("gtask-1", "routine-demo-arrival", "CHILD_REPORTED");
+  await client.rejectProposedTask("gtask-2");
+  await client.disconnectGmail(true);
+  assert.match(calls[0].url, /\/api\/v1\/gmail\/status$/);
+  assert.equal(calls[1].method, "POST");
+  assert.equal(calls[1].csrf, "csrf-gmail");
+  assert.equal(calls[2].method, "PATCH");
+  assert.match(calls[3].url, /\/api\/v1\/gmail\/tasks\/gtask-1\/approve$/);
+  assert.match(calls[4].url, /\/api\/v1\/gmail\/tasks\/gtask-2\/reject$/);
+  assert.match(calls[5].url, /\/api\/v1\/gmail\/disconnect$/);
+});
+
+test("Architecture v1.0 household views (Family, Operations, Resources, Companion) render & wire APIs", async () => {
+  const familyHtml = renderToStaticMarkup(
+    createElement(FamilyView, {
+      role: "ADMIN_PARENT",
+      overview: {
+        household: {
+          id: "household-primary",
+          name: "Oakwood Family",
+          locale: "en-US",
+          timezone_name: "JST",
+          created_at_utc: "2026-12-16T00:00:00Z",
+          updated_at_utc: "2026-12-16T00:00:00Z",
+        },
+        members: [
+          {
+            id: "m-1",
+            household_id: "household-primary",
+            display_name: "Leo",
+            member_role: "CHILD",
+            linked_account_id: null,
+            birthday_mm_dd: "05-12",
+            preferences: {},
+            private_notes: null,
+            visibility_scope: "HOUSEHOLD_SHARED",
+            active: true,
+            created_at_utc: "2026-12-16T00:00:00Z",
+          },
+        ],
+        announcements: [],
+        important_dates: [],
+        chores: [],
+        resources: [],
+        memories: [],
+        maintenance: [],
+      },
+      busy: false,
+      onUpdateHousehold: () => {},
+      onAddMember: () => {},
+      onRemoveMember: () => {},
+      onCreateAnnouncement: () => {},
+      onAddDate: () => {},
+    }),
+  );
+  assert.match(familyHtml, /Oakwood Family/);
+  assert.match(familyHtml, /Leo/);
+
+  const opsHtml = renderToStaticMarkup(
+    createElement(OperationsView, {
+      role: "ADMIN_PARENT",
+      operations: {
+        configured: false,
+        connected: false,
+        mode: "SIMULATOR_FALLBACK",
+        detail: "Simulated mode",
+        devices: [
+          {
+            entity_id: "light.hallway_entry",
+            name: "Entryway Light (Simulated)",
+            domain: "light",
+            state: "off",
+            source: "simulator",
+            controllable: true,
+            available: true,
+            attributes: {},
+            last_updated_utc: "2026-12-16T00:00:00Z",
+          },
+        ],
+        maintenance: [],
+      },
+      busy: false,
+      devAvailable: true,
+      onControlDevice: () => {},
+      onCreateMaintenance: () => {},
+      onCompleteMaintenance: () => {},
+    }),
+  );
+  assert.match(opsHtml, /SIMULATOR_FALLBACK/);
+  assert.match(opsHtml, /Entryway Light \(Simulated\)/);
+
+  const resourcesHtml = renderToStaticMarkup(
+    createElement(ResourcesView, {
+      role: "ADMIN_PARENT",
+      resources: [
+        {
+          id: "res-1",
+          household_id: "household-primary",
+          name: "Whole Milk",
+          category: "GROCERY",
+          quantity: 1,
+          unit: "carton",
+          low_stock_threshold: 1,
+          expires_on_local: null,
+          is_recurring: true,
+          in_shopping_list: true,
+          low_stock: true,
+          updated_at_utc: "2026-12-16T00:00:00Z",
+        },
+      ],
+      busy: false,
+      onAddResource: () => {},
+      onAdjustQuantity: () => {},
+      onDeleteResource: () => {},
+    }),
+  );
+  assert.match(resourcesHtml, /Whole Milk/);
+  assert.match(resourcesHtml, /Low Stock/);
+
+  const companionHtml = renderToStaticMarkup(
+    createElement(CompanionView, {
+      role: "ADMIN_PARENT",
+      gatewayStatus: {
+        offline_mode: true,
+        allow_outbound_integrations: true,
+        allowed_external_hosts: ["gmail.googleapis.com"],
+        local_ai: {
+          available: false,
+          provider: "ollama",
+          model_name: "qwen2.5:7b",
+          model_installed: false,
+          detail: "Fallback active",
+        },
+        home_assistant: {
+          configured: false,
+          connected: false,
+          mode: "SIMULATOR_FALLBACK",
+          detail: "Simulated",
+        },
+        gmail_status: "DISCONNECTED",
+        architecture_status: "LOCKED_v1.0_LOCAL_FIRST",
+      },
+      memories: [],
+      turns: [],
+      busy: false,
+      onSendMessage: () => {},
+      onSaveMemory: () => {},
+      onDeleteMemory: () => {},
+    }),
+  );
+  assert.match(companionHtml, /Deterministic Fallback/);
+  assert.match(companionHtml, /Child-safe mode/);
+});
+
+test("Proactive Household Intelligence briefing, recommendation confirmation, Operations Lock Ultra 74, & NAS status render cleanly", async () => {
+  const opsHtml = renderToStaticMarkup(
+    createElement(OperationsView, {
+      role: "ADMIN_PARENT",
+      operations: {
+        configured: false,
+        connected: false,
+        mode: "SIMULATOR_FALLBACK",
+        detail: "Simulated devices active",
+        devices: [
+          {
+            entity_id: "lock.front_door_ha",
+            name: "SwitchBot Lock Ultra 74 (Hub 3 Deferred)",
+            domain: "lock",
+            state: "unavailable",
+            source: "switchbot_deferred",
+            controllable: false,
+            available: false,
+            attributes: {
+              control_scope: "MATTER_OR_HA_LOCAL_PENDING_PAIRING",
+              local_features: ["lock_state", "lock_unlock_via_matter_or_ha"],
+              cloud_dependent_features: ["remote_pin_codes"],
+            },
+            last_updated_utc: "2026-12-16T00:00:00Z",
+          },
+          {
+            entity_id: "scene.evening_arrival_prep",
+            name: "Evening Arrival Scene (Simulated)",
+            domain: "scene",
+            state: "scening",
+            source: "simulator",
+            controllable: true,
+            available: true,
+            attributes: { control_scope: "LOCAL_SIMULATED" },
+            last_updated_utc: "2026-12-16T00:00:00Z",
+          },
+        ],
+        maintenance: [],
+      },
+      busy: false,
+      devAvailable: true,
+      onControlDevice: () => {},
+      onCreateMaintenance: () => true,
+      onCompleteMaintenance: () => {},
+    }),
+  );
+  assert.match(opsHtml, /SwitchBot Lock Ultra 74/);
+  assert.match(opsHtml, /Cloud-only:/);
+  assert.match(opsHtml, /Activate Scene/);
+
+  const companionProHtml = renderToStaticMarkup(
+    createElement(CompanionView, {
+      role: "ADMIN_PARENT",
+      gatewayStatus: null,
+      briefing: {
+        horizon: "morning",
+        headline: "Morning Household Briefing",
+        summary: "Morning Household Briefing: 1 proactive item(s) to review.",
+        confirmed_facts: ["2 pending chore(s)", "1 low-stock / shopping item(s)"],
+        recommendations: [
+          {
+            id: "rec-1",
+            category: "EXPIRY",
+            urgency: "high",
+            title: "Use or replace Fresh Yogurt",
+            why: "Inventory expiry date is recorded as 2026-12-17.",
+            suggested_action_label: "Add restock reminder",
+            requires_confirmation: true,
+            confirmed_fact: true,
+            action_kind: "ADD_GROCERY",
+            action_payload: { name: "Fresh Yogurt", category: "PANTRY", quantity: 1 },
+          },
+        ],
+        schedule_conflicts: [],
+        engine_used: "deterministic_fallback",
+        model_name: "qwen3:8b",
+        generated_at_utc: "2026-12-16T10:00:00Z",
+      },
+      briefingHorizon: "morning",
+      memories: [],
+      turns: [
+        {
+          id: "t-1",
+          sender: "companion",
+          text: "Would you like me to create a preparation checklist?",
+          meta: {
+            reply: "Would you like me to create a preparation checklist?",
+            engine_used: "deterministic_fallback",
+            model_name: "qwen3:8b",
+            offline_fallback_used: true,
+            cloud_ai_used: false,
+            memory_hits: 0,
+            proposed_action: {
+              type: "CONFIRM_PREPARATION_PLAN",
+              label: "Create guest preparation checklist",
+              action_kind: "APPLY_PLAN",
+              action_payload: { items: [] },
+            },
+            executed_action: null,
+            safety_note: "Requires confirmation",
+          },
+        },
+      ],
+      busy: false,
+      onChangeHorizon: () => {},
+      onApplyRecommendation: () => {},
+      onSendMessage: () => {},
+      onSaveMemory: () => {},
+      onDeleteMemory: () => {},
+    }),
+  );
+  assert.match(companionProHtml, /Morning Household Briefing/);
+  assert.match(companionProHtml, /Confirmed: 2 pending chore\(s\)/);
+  assert.match(companionProHtml, /Confirm: Add restock reminder/);
+  assert.match(companionProHtml, /Confirm: Create guest preparation checklist/);
+
+  const settingsNasHtml = renderToStaticMarkup(
+    createElement(SettingsView, {
+      authSession: {
+        authenticated: true,
+        account_id: "acct-parent",
+        username: "parent",
+        role: "ADMIN_PARENT",
+        totp_enabled: false,
+        totp_required: false,
+        totp_enrollment_pending: false,
+        totp_status: "NOT_ENROLLED",
+        step_up_valid: true,
+      },
+      snapshot: null,
+      readiness: null,
+      accounts: [],
+      nasStatus: {
+        configured: true,
+        connected: true,
+        writable: true,
+        status: "CONNECTED",
+        host: "192.168.1.50",
+        share_name: "HomeguardVault",
+        mount_path: "/Volumes/HomeguardVault",
+        dedicated_account: "homeguard_backup",
+        free_bytes: 1000000,
+        total_bytes: 2000000,
+        category_counts: { homeguard_backups: 2, household_documents: 3, ai_knowledge_base: 1 },
+        detail: "Connected to mounted QNAP NAS vault.",
+      },
+      pendingTotp: null,
+      lastBackupResult: null,
+      busy: false,
+      onStepUp: () => {},
+      onExportBackup: () => {},
+      onAuthorizeRecovery: () => {},
+      onSetupTotp: () => {},
+      onCreateAccount: () => {},
+      onSyncNasBackups: () => {},
+      onLogout: () => {},
+    }),
+  );
+  assert.match(settingsNasHtml, /QNAP NAS TS-231P vault/);
+  assert.match(settingsNasHtml, /Sync backups to QNAP NAS/);
+
+  const reqs = [];
+  const client = new HomeguardParentApiClient(async (input, init) => {
+    reqs.push({ url: input, method: init?.method, csrf: init?.headers?.["X-CSRF-Token"] });
+    return new Response(JSON.stringify({}), { status: 200 });
+  });
+  client.setCsrfToken("csrf-pro");
+  await client.getCompanionBriefing("parent", "weekly");
+  await client.applyCompanionRecommendation("ADD_GROCERY", { name: "Milk" });
+  await client.getNasStatus();
+  await client.syncBackupsToNas();
+  assert.equal(reqs[0].url, "/api/v1/companion/briefing?member_audience=parent&horizon=weekly");
+  assert.equal(reqs[1].url, "/api/v1/companion/recommendations/apply");
+  assert.equal(reqs[1].csrf, "csrf-pro");
+  assert.equal(reqs[2].url, "/api/v1/nas/status");
+  assert.equal(reqs[3].url, "/api/v1/nas/sync-backups");
+  assert.equal(reqs[3].csrf, "csrf-pro");
 });

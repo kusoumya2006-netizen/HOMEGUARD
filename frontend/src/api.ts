@@ -2,23 +2,36 @@ import type {
   AccountSummary,
   ActiveParentSnapshot,
   AuditLogSummary,
+  CompanionChatResponse,
   DashboardSnapshot,
   DoorStateResponse,
   ExperienceArchitectureResponse,
   ExperienceDemoState,
+  FamilyMemberRole,
+  GatewayStatusResponse,
+  GmailStatusResponse,
   GuideResponse,
+  HouseholdBriefingResponse,
   HouseholdCleanupResponse,
+  HouseholdOverviewResponse,
+  NasStatusResponse,
+  NasSyncResult,
+  OperationsDevicesResponse,
   ParentAuthSession,
   PendingTotpSetup,
   PrivacyOverviewResponse,
+  ProposedWeeklyTask,
   ReadinessResponse,
+  RecurrencePattern,
   RemoveAccountResponse,
   Role,
   RoutineDefinition,
   SafetyStateResponse,
   SessionHistoryItem,
   SessionStatusResponse,
+  TaskWeekday,
   VerificationStatus,
+  WeeklyPlanResponse,
 } from "./types.ts";
 
 export type FetchLike = (input: string, init?: RequestInit) => Promise<Response>;
@@ -316,11 +329,30 @@ export class HomeguardParentApiClient {
   }
 
   async fetchReadiness(): Promise<ReadinessResponse> {
-    const response = await this.fetchImpl(`${this.baseUrl}/readyz`);
-    if (!response.ok && response.status !== 503) {
-      throw new ApiRequestError(response.status, `HTTP ${response.status}`);
+    const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
+    const timeoutId =
+      controller !== null
+        ? globalThis.setTimeout(() => controller.abort(), 8_000)
+        : null;
+    try {
+      const response = await this.fetchImpl(
+        `${this.baseUrl}/readyz`,
+        controller ? { signal: controller.signal } : undefined,
+      );
+      if (!response.ok && response.status !== 503) {
+        throw new ApiRequestError(response.status, `HTTP ${response.status}`);
+      }
+      return (await response.json()) as ReadinessResponse;
+    } catch (err) {
+      if (err instanceof Error && err.name === "AbortError") {
+        throw new ApiRequestError(504, "Request timed out waiting for local backend");
+      }
+      throw err;
+    } finally {
+      if (timeoutId !== null) {
+        globalThis.clearTimeout(timeoutId);
+      }
     }
-    return (await response.json()) as ReadinessResponse;
   }
 
   async login(username: string, password: string, totpCode?: string): Promise<ParentAuthSession> {
@@ -673,6 +705,337 @@ export class HomeguardParentApiClient {
     return this.requestJson<GuideResponse>(
       "/api/v1/guide/ask",
       { method: "POST", body: JSON.stringify(payload) },
+      true,
+    );
+  }
+
+  async getGmailStatus(): Promise<GmailStatusResponse> {
+    return this.requestJson<GmailStatusResponse>("/api/v1/gmail/status");
+  }
+
+  async startGmailOAuth(): Promise<{
+    authorization_url: string;
+    state: string;
+    scope: string;
+    expires_in_seconds: number;
+  }> {
+    return this.requestJson("/api/v1/gmail/oauth/start", { method: "POST" }, true);
+  }
+
+  async completeGmailOAuthCallback(
+    code: string,
+    state: string,
+  ): Promise<{ status: string; granted_scope: string | null; token_expires_at_utc: string | null }> {
+    return this.requestJson(
+      "/api/v1/gmail/oauth/callback",
+      { method: "POST", body: JSON.stringify({ code, state }) },
+      true,
+    );
+  }
+
+  async disconnectGmail(
+    deleteLocalData = true,
+  ): Promise<{ status: string; deleted_tasks: number }> {
+    return this.requestJson(
+      "/api/v1/gmail/disconnect",
+      { method: "POST", body: JSON.stringify({ delete_local_data: deleteLocalData }) },
+      true,
+    );
+  }
+
+  async syncGmailMessages(): Promise<{
+    messages_inspected: number;
+    relevant_emails: number;
+    ignored_emails: number;
+    proposed_inserted: number;
+    duplicates_skipped: number;
+  }> {
+    return this.requestJson("/api/v1/gmail/sync", { method: "POST" }, true);
+  }
+
+  async getWeeklyPlan(): Promise<WeeklyPlanResponse> {
+    return this.requestJson<WeeklyPlanResponse>("/api/v1/gmail/weekly-plan");
+  }
+
+  async editProposedTask(
+    taskId: string,
+    payload: {
+      title?: string;
+      description?: string;
+      weekday?: TaskWeekday;
+      due_date_local?: string | null;
+      clear_due_date?: boolean;
+      scheduled_time_local?: string | null;
+      clear_time?: boolean;
+      recurrence?: RecurrencePattern;
+    },
+  ): Promise<ProposedWeeklyTask> {
+    return this.requestJson<ProposedWeeklyTask>(
+      `/api/v1/gmail/tasks/${encodeURIComponent(taskId)}`,
+      { method: "PATCH", body: JSON.stringify(payload) },
+      true,
+    );
+  }
+
+  async approveProposedTask(
+    taskId: string,
+    routineId: string,
+    verificationMode: "CHILD_REPORTED" | "PARENT_VERIFIED" = "CHILD_REPORTED",
+  ): Promise<ProposedWeeklyTask> {
+    return this.requestJson<ProposedWeeklyTask>(
+      `/api/v1/gmail/tasks/${encodeURIComponent(taskId)}/approve`,
+      {
+        method: "POST",
+        body: JSON.stringify({ routine_id: routineId, verification_mode: verificationMode }),
+      },
+      true,
+    );
+  }
+
+  async rejectProposedTask(taskId: string): Promise<ProposedWeeklyTask> {
+    return this.requestJson<ProposedWeeklyTask>(
+      `/api/v1/gmail/tasks/${encodeURIComponent(taskId)}/reject`,
+      { method: "POST" },
+      true,
+    );
+  }
+
+  async getHouseholdOverview(): Promise<HouseholdOverviewResponse> {
+    return this.requestJson<HouseholdOverviewResponse>("/api/v1/household/overview");
+  }
+
+  async updateHouseholdProfile(payload: {
+    name: string;
+    locale?: string;
+    timezone_name?: string;
+  }): Promise<unknown> {
+    return this.requestJson(
+      "/api/v1/household/profile",
+      { method: "PUT", body: JSON.stringify(payload) },
+      true,
+    );
+  }
+
+  async addFamilyMember(payload: {
+    display_name: string;
+    member_role: FamilyMemberRole;
+    birthday_mm_dd?: string | null;
+    private_notes?: string | null;
+    visibility_scope?: "HOUSEHOLD_SHARED" | "PARENT_PRIVATE";
+  }): Promise<unknown> {
+    return this.requestJson(
+      "/api/v1/household/members",
+      { method: "POST", body: JSON.stringify(payload) },
+      true,
+    );
+  }
+
+  async removeFamilyMember(memberId: string): Promise<unknown> {
+    return this.requestJson(
+      `/api/v1/household/members/${encodeURIComponent(memberId)}`,
+      { method: "DELETE" },
+      true,
+    );
+  }
+
+  async createAnnouncement(payload: {
+    title: string;
+    body: string;
+    audience?: "ALL_MEMBERS" | "ADULTS_ONLY" | "CHILDREN";
+    pinned?: boolean;
+  }): Promise<unknown> {
+    return this.requestJson(
+      "/api/v1/household/announcements",
+      { method: "POST", body: JSON.stringify(payload) },
+      true,
+    );
+  }
+
+  async addImportantDate(payload: {
+    title: string;
+    date_mm_dd: string;
+    category: "BIRTHDAY" | "SCHOOL_HOLIDAY" | "APPOINTMENT" | "FAMILY_EVENT";
+    visibility_scope?: "HOUSEHOLD_SHARED" | "PARENT_PRIVATE";
+  }): Promise<unknown> {
+    return this.requestJson(
+      "/api/v1/household/dates",
+      { method: "POST", body: JSON.stringify(payload) },
+      true,
+    );
+  }
+
+  async createChore(payload: {
+    title: string;
+    assigned_member_name: string;
+    recurrence: RecurrencePattern;
+    weekday?: string;
+    age_appropriate_note?: string | null;
+  }): Promise<unknown> {
+    return this.requestJson(
+      "/api/v1/household/chores",
+      { method: "POST", body: JSON.stringify(payload) },
+      true,
+    );
+  }
+
+  async completeChore(choreId: string): Promise<unknown> {
+    return this.requestJson(
+      `/api/v1/household/chores/${encodeURIComponent(choreId)}/complete`,
+      { method: "POST" },
+      true,
+    );
+  }
+
+  async upsertResource(payload: {
+    name: string;
+    category: "GROCERY" | "PANTRY" | "ESSENTIAL";
+    quantity: number;
+    unit: string;
+    low_stock_threshold: number;
+    expires_on_local?: string | null;
+    is_recurring?: boolean;
+  }): Promise<unknown> {
+    return this.requestJson(
+      "/api/v1/household/resources",
+      { method: "POST", body: JSON.stringify(payload) },
+      true,
+    );
+  }
+
+  async adjustResource(resourceId: string, delta: number): Promise<unknown> {
+    return this.requestJson(
+      `/api/v1/household/resources/${encodeURIComponent(resourceId)}/adjust`,
+      { method: "POST", body: JSON.stringify({ delta }) },
+      true,
+    );
+  }
+
+  async deleteResource(resourceId: string): Promise<unknown> {
+    return this.requestJson(
+      `/api/v1/household/resources/${encodeURIComponent(resourceId)}`,
+      { method: "DELETE" },
+      true,
+    );
+  }
+
+  async upsertMemory(payload: {
+    category:
+      | "PREFERENCE"
+      | "HOUSEHOLD_INSTRUCTION"
+      | "APPLIANCE_INFO"
+      | "IMPORTANT_DATE"
+      | "MAINTENANCE_NOTE"
+      | "ROUTINE_NOTE";
+    title: string;
+    content: string;
+    visibility_scope: "HOUSEHOLD_SHARED" | "PARENT_PRIVATE";
+  }): Promise<unknown> {
+    return this.requestJson(
+      "/api/v1/household/memories",
+      { method: "POST", body: JSON.stringify(payload) },
+      true,
+    );
+  }
+
+  async deleteMemory(memoryId: string): Promise<unknown> {
+    return this.requestJson(
+      `/api/v1/household/memories/${encodeURIComponent(memoryId)}`,
+      { method: "DELETE" },
+      true,
+    );
+  }
+
+  async getOperationsDevices(): Promise<OperationsDevicesResponse> {
+    return this.requestJson<OperationsDevicesResponse>("/api/v1/operations/devices");
+  }
+
+  async controlOperationDevice(
+    entityId: string,
+    action: string,
+    value?: number | string,
+  ): Promise<unknown> {
+    return this.requestJson(
+      `/api/v1/operations/devices/${encodeURIComponent(entityId)}/control`,
+      { method: "POST", body: JSON.stringify({ action, value }) },
+      true,
+    );
+  }
+
+  async createMaintenanceReminder(payload: {
+    title: string;
+    area: string;
+    interval_days: number;
+    next_due_local: string;
+  }): Promise<unknown> {
+    return this.requestJson(
+      "/api/v1/operations/maintenance",
+      { method: "POST", body: JSON.stringify(payload) },
+      true,
+    );
+  }
+
+  async completeMaintenanceReminder(maintenanceId: string): Promise<unknown> {
+    return this.requestJson(
+      `/api/v1/operations/maintenance/${encodeURIComponent(maintenanceId)}/complete`,
+      { method: "POST" },
+      true,
+    );
+  }
+
+  async companionChat(
+    message: string,
+    memberAudience: "parent" | "child" = "parent",
+  ): Promise<CompanionChatResponse> {
+    return this.requestJson<CompanionChatResponse>(
+      "/api/v1/companion/chat",
+      { method: "POST", body: JSON.stringify({ message, member_audience: memberAudience }) },
+      true,
+    );
+  }
+
+  async getCompanionBriefing(
+    memberAudience: "parent" | "child" = "parent",
+    horizon: "auto" | "morning" | "afternoon" | "evening" | "weekly" = "auto",
+  ): Promise<HouseholdBriefingResponse> {
+    return this.requestJson<HouseholdBriefingResponse>(
+      `/api/v1/companion/briefing?member_audience=${encodeURIComponent(memberAudience)}&horizon=${encodeURIComponent(horizon)}`,
+    );
+  }
+
+  async applyCompanionRecommendation(
+    actionKind: string,
+    actionPayload: Record<string, unknown>,
+  ): Promise<unknown> {
+    return this.requestJson(
+      "/api/v1/companion/recommendations/apply",
+      {
+        method: "POST",
+        body: JSON.stringify({ action_kind: actionKind, action_payload: actionPayload }),
+      },
+      true,
+    );
+  }
+
+  async getGatewayStatus(): Promise<GatewayStatusResponse> {
+    return this.requestJson<GatewayStatusResponse>("/api/v1/gateway/status");
+  }
+
+  async setGatewayOfflineMode(offlineMode: boolean): Promise<{ offline_mode: boolean }> {
+    return this.requestJson(
+      "/api/v1/gateway/offline-mode",
+      { method: "POST", body: JSON.stringify({ offline_mode: offlineMode }) },
+      true,
+    );
+  }
+
+  async getNasStatus(): Promise<NasStatusResponse> {
+    return this.requestJson<NasStatusResponse>("/api/v1/nas/status");
+  }
+
+  async syncBackupsToNas(): Promise<NasSyncResult> {
+    return this.requestJson<NasSyncResult>(
+      "/api/v1/nas/sync-backups",
+      { method: "POST" },
       true,
     );
   }

@@ -4,12 +4,18 @@ import {
   describeVerificationProvenance,
   formatLocalTime,
 } from "./formatters.ts";
+import { WeeklyIntelligenceSection } from "./WeeklyIntelligenceSection.tsx";
 import type {
   ActiveParentSnapshot,
+  GmailStatusResponse,
+  HouseholdChore,
+  RecurrencePattern,
   Role,
   RoutineDefinition,
   RoutineStepSpec,
+  TaskWeekday,
   VerificationStatus,
+  WeeklyPlanResponse,
 } from "./types.ts";
 
 export interface RoutineViewProps {
@@ -35,9 +41,42 @@ export interface RoutineViewProps {
     sensor_id: string;
     expected_sensor_event: string;
     established_physical_fact: string;
-  }) => void;
+  }) => Promise<boolean> | void;
   onDeleteStep?: (routineId: string, stepId: string) => void;
   onReorderSteps?: (routineId: string, stepIds: string[]) => void;
+  stepUpValid?: boolean;
+  gmailStatus?: GmailStatusResponse | null;
+  weeklyPlan?: WeeklyPlanResponse | null;
+  onStartGmailOAuth?: () => Promise<{ authorization_url: string; state: string } | void> | void;
+  onCompleteGmailOAuth?: (code: string, state: string) => Promise<boolean> | void;
+  onDisconnectGmail?: () => void;
+  onSyncGmail?: () => void;
+  onEditProposedTask?: (
+    taskId: string,
+    payload: {
+      title?: string;
+      weekday?: TaskWeekday;
+      due_date_local?: string | null;
+      clear_due_date?: boolean;
+      scheduled_time_local?: string | null;
+      clear_time?: boolean;
+      recurrence?: RecurrencePattern;
+    },
+  ) => Promise<boolean> | void;
+  onApproveProposedTask?: (
+    taskId: string,
+    routineId: string,
+    verificationMode: "CHILD_REPORTED" | "PARENT_VERIFIED",
+  ) => void;
+  onRejectProposedTask?: (taskId: string) => void;
+  chores?: HouseholdChore[];
+  onCreateChore?: (payload: {
+    title: string;
+    assigned_member_name: string;
+    recurrence: RecurrencePattern;
+    weekday?: string;
+  }) => Promise<boolean> | void;
+  onCompleteChore?: (choreId: string) => void;
 }
 
 function nextDefaultStepMeta(steps: RoutineStepSpec[]): { id: string; order: string } {
@@ -65,8 +104,28 @@ export function RoutineView({
   onSaveStep,
   onDeleteStep,
   onReorderSteps,
+  stepUpValid = false,
+  gmailStatus = null,
+  weeklyPlan = null,
+  onStartGmailOAuth,
+  onCompleteGmailOAuth,
+  onDisconnectGmail,
+  onSyncGmail,
+  onEditProposedTask,
+  onApproveProposedTask,
+  onRejectProposedTask,
+  chores = [],
+  onCreateChore,
+  onCompleteChore,
 }: RoutineViewProps) {
-  const routine = routines[0] ?? null;
+  const [selectedRoutineId, setSelectedRoutineId] = useState<string | null>(null);
+  const routine =
+    (selectedRoutineId ? routines.find((r) => r.id === selectedRoutineId) : undefined) ??
+    (snapshot?.routine_id ? routines.find((r) => r.id === snapshot.routine_id) : undefined) ??
+    routines.find((r) => r.id === "routine-demo-arrival") ??
+    routines.find((r) => r.active) ??
+    routines[0] ??
+    null;
   const stepsList = routine?.steps ?? [];
   const defaultMeta = nextDefaultStepMeta(stepsList);
   const isAdmin = role === "ADMIN_PARENT";
@@ -85,16 +144,25 @@ export function RoutineView({
   const [expectedSensorEvent, setExpectedSensorEvent] = useState("");
   const [establishedFact, setEstablishedFact] = useState("");
   const [validationError, setValidationError] = useState<string | null>(null);
+  const [choreTitle, setChoreTitle] = useState("");
+  const [choreAssignee, setChoreAssignee] = useState("");
+  const [choreRecurrence, setChoreRecurrence] = useState<RecurrencePattern>("ONCE");
 
   const stepsKey = stepsList.map((s) => `${s.id}:${s.step_order}`).join(",");
   useEffect(() => {
     if (editingStepId === null && !title && !promptTemplate) {
-      const next = nextDefaultStepMeta(stepsList);
+      const next = nextDefaultStepMeta(
+        stepsKey
+          ? stepsKey.split(",").map((pair) => {
+              const [id, orderStr] = pair.split(":");
+              return { id, step_order: Number(orderStr) || 0 } as RoutineStepSpec;
+            })
+          : [],
+      );
       setStepId(next.id);
       setStepOrder(next.order);
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [stepsKey, editingStepId]);
+  }, [routine?.id, stepsKey, editingStepId, title, promptTemplate]);
 
   const liveStepMap = new Map(
     (snapshot?.steps ?? []).map((st) => [st.step_id, st]),
@@ -149,7 +217,31 @@ export function RoutineView({
         <div className="hg-card-header">
           <div>
             <p className="hg-eyebrow">Daily Routine</p>
-            <h2 className="hg-card-title">{routine?.name ?? "After-School Routine"}</h2>
+            <h2 className="hg-card-title">
+              {routine?.name ?? "After-School Routine"}
+              {routine && !routine.active ? " (Archived)" : ""}
+            </h2>
+            {routines.length > 1 && routine ? (
+              <label className="hg-field" style={{ marginTop: "0.55rem", maxWidth: "320px" }}>
+                <span className="hg-label">Select routine</span>
+                <select
+                  className="hg-input"
+                  aria-label="Select household routine"
+                  value={routine.id}
+                  onChange={(e) => {
+                    setSelectedRoutineId(e.target.value);
+                    resetForm();
+                  }}
+                >
+                  {routines.map((rt) => (
+                    <option key={rt.id} value={rt.id}>
+                      {rt.name}
+                      {rt.active ? "" : " (Archived)"}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            ) : null}
             <p className="hg-muted">
               {stale
                 ? "Showing cached routine snapshot while reconnecting — updates are paused."
@@ -358,8 +450,17 @@ export function RoutineView({
           ) : null}
 
           <form
-            onSubmit={(e) => {
+            onSubmit={async (e) => {
               e.preventDefault();
+              const parsedOrder = Number(stepOrder);
+              if (!stepId.trim()) {
+                setValidationError("Please provide a valid Step ID.");
+                return;
+              }
+              if (!Number.isInteger(parsedOrder) || parsedOrder < 1 || parsedOrder > 50) {
+                setValidationError("Step Order must be a whole number between 1 and 50.");
+                return;
+              }
               if (!title.trim() || !promptTemplate.trim()) {
                 setValidationError("Please enter both a step title and child guidance prompt.");
                 return;
@@ -374,10 +475,10 @@ export function RoutineView({
                 return;
               }
               setValidationError(null);
-              onSaveStep({
+              const ok = await onSaveStep({
                 routineId: routine?.id ?? "routine-demo-arrival",
                 step_id: stepId.trim(),
-                step_order: Number(stepOrder) || 1,
+                step_order: parsedOrder,
                 title: title.trim(),
                 prompt_template: promptTemplate.trim(),
                 verification_mode: verificationMode,
@@ -385,6 +486,9 @@ export function RoutineView({
                 expected_sensor_event: expectedSensorEvent.trim(),
                 established_physical_fact: establishedFact.trim(),
               });
+              if (ok !== false) {
+                resetForm();
+              }
             }}
           >
             <div className="hg-form-grid">
@@ -486,6 +590,127 @@ export function RoutineView({
             </div>
           </form>
         </section>
+      ) : null}
+
+      {isAdmin && onCreateChore ? (
+        <section className="hg-card" aria-label="Household chores and shared responsibilities">
+          <div className="hg-card-header">
+            <div>
+              <p className="hg-eyebrow">Household Responsibility Manager</p>
+              <h2 className="hg-card-title">Family chores &amp; recurring cleaning</h2>
+            </div>
+            <span className="hg-badge">
+              Pending: {chores.filter((c) => c.status === "PENDING").length}
+            </span>
+          </div>
+
+          {chores.length === 0 ? (
+            <p className="hg-muted">No household chores assigned yet.</p>
+          ) : (
+            <div className="hg-task-stack">
+              {chores.map((chore) => (
+                <div key={chore.id} className="hg-health-row">
+                  <div>
+                    <strong>{chore.title}</strong>{" "}
+                    <span className="hg-badge">{chore.assigned_member_name}</span>
+                    <span className="hg-badge" style={{ marginLeft: "0.35rem" }}>
+                      {chore.recurrence}
+                    </span>
+                    <div className="hg-small" style={{ marginTop: "0.2rem" }}>
+                      {chore.status === "COMPLETED" && chore.completed_at_utc
+                        ? `Completed by ${chore.completed_by ?? "member"} · ${formatLocalTime(chore.completed_at_utc)}`
+                        : `Max reminders capped at ${chore.max_reminders}`}
+                    </div>
+                  </div>
+                  <div className="hg-row-actions">
+                    <span
+                      className={`hg-badge ${chore.status === "COMPLETED" ? "hg-badge-ok" : "hg-badge-warn"}`}
+                    >
+                      {chore.status}
+                    </span>
+                    {chore.status === "PENDING" && onCompleteChore ? (
+                      <button
+                        type="button"
+                        className="hg-btn hg-btn-ok hg-btn-sm"
+                        disabled={busy}
+                        onClick={() => onCompleteChore(chore.id)}
+                      >
+                        Mark done
+                      </button>
+                    ) : null}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+
+          <form
+            style={{ marginTop: "0.9rem", borderTop: "1px solid var(--hg-border)", paddingTop: "0.85rem" }}
+            onSubmit={async (e) => {
+              e.preventDefault();
+              if (!choreTitle.trim() || !choreAssignee.trim()) return;
+              const ok = await onCreateChore({
+                title: choreTitle.trim(),
+                assigned_member_name: choreAssignee.trim(),
+                recurrence: choreRecurrence,
+              });
+              if (ok !== false) {
+                setChoreTitle("");
+                setChoreAssignee("");
+              }
+            }}
+          >
+            <strong>Assign household chore</strong>
+            <div className="hg-form-grid">
+              <input
+                className="hg-input"
+                placeholder="Chore (e.g. Empty dishwasher)"
+                value={choreTitle}
+                onChange={(e) => setChoreTitle(e.target.value)}
+                required
+              />
+              <input
+                className="hg-input"
+                placeholder="Assigned member"
+                value={choreAssignee}
+                onChange={(e) => setChoreAssignee(e.target.value)}
+                required
+              />
+              <select
+                className="hg-input"
+                value={choreRecurrence}
+                onChange={(e) => setChoreRecurrence(e.target.value as RecurrencePattern)}
+              >
+                <option value="ONCE">Once</option>
+                <option value="DAILY">Daily</option>
+                <option value="WEEKDAYS">Weekdays</option>
+                <option value="WEEKLY">Weekly</option>
+              </select>
+            </div>
+            <div className="hg-actions">
+              <button type="submit" className="hg-btn hg-btn-sm" disabled={busy}>
+                Assign chore
+              </button>
+            </div>
+          </form>
+        </section>
+      ) : null}
+
+      {isAdmin && onSyncGmail && onApproveProposedTask && onRejectProposedTask ? (
+        <WeeklyIntelligenceSection
+          gmailStatus={gmailStatus}
+          weeklyPlan={weeklyPlan}
+          routines={routines}
+          stepUpValid={stepUpValid}
+          busy={busy}
+          onStartGmailOAuth={onStartGmailOAuth ?? (() => {})}
+          onCompleteGmailOAuth={onCompleteGmailOAuth ?? (async () => false)}
+          onDisconnectGmail={onDisconnectGmail ?? (() => {})}
+          onSyncGmail={onSyncGmail}
+          onEditTask={onEditProposedTask ?? (async () => false)}
+          onApproveTask={onApproveProposedTask}
+          onRejectTask={onRejectProposedTask}
+        />
       ) : null}
     </div>
   );

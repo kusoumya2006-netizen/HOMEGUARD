@@ -309,3 +309,57 @@ def test_safety_privacy_and_llm_isolation_boundaries(
         if line.strip().startswith("{"):
             serialized_lower = json.dumps(json.loads(line)).lower()
             assert "transcript" not in serialized_lower or "zero" in serialized_lower
+
+
+def test_routine_step_request_bounds_match_db_constraints(tmp_path: Path) -> None:
+    """Ensure API validation aligns with TASK_STEPS SQLCipher CHECK bounds."""
+    settings = _build_settings(tmp_path / "bounds_data")
+    app = create_app(settings)
+    with TestClient(app) as client:
+        headers = _login(client, "parent", "DevPassword123!")
+
+        too_fast_interval = client.post(
+            "/api/v1/routines/routine-demo-arrival/steps",
+            headers=headers,
+            json={
+                "step_id": "step-custom-bounds-1",
+                "step_order": 4,
+                "title": "Check jacket",
+                "prompt_template": "Did you check your jacket?",
+                "verification_mode": "CHILD_REPORTED",
+                "reminder_interval_sec": 30,
+                "max_reminders": 3,
+            },
+        )
+        assert too_fast_interval.status_code == 422
+
+        zero_reminders = client.post(
+            "/api/v1/routines/routine-demo-arrival/steps",
+            headers=headers,
+            json={
+                "step_id": "step-custom-bounds-2",
+                "step_order": 4,
+                "title": "Check jacket",
+                "prompt_template": "Did you check your jacket?",
+                "verification_mode": "CHILD_REPORTED",
+                "reminder_interval_sec": 60,
+                "max_reminders": 0,
+            },
+        )
+        assert zero_reminders.status_code == 422
+
+        valid_boundary = client.post(
+            "/api/v1/routines/routine-demo-arrival/steps",
+            headers=headers,
+            json={
+                "step_id": "step-custom-bounds-3",
+                "step_order": 4,
+                "title": "Check jacket",
+                "prompt_template": "Did you check your jacket?",
+                "verification_mode": "CHILD_REPORTED",
+                "reminder_interval_sec": 60,
+                "max_reminders": 1,
+            },
+        )
+        assert valid_boundary.status_code == 200
+        assert valid_boundary.json()["id"] == "step-custom-bounds-3"

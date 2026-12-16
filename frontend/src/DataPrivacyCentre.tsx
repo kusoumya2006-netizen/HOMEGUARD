@@ -13,7 +13,7 @@ export interface DataPrivacyCentreProps {
   sessionsHistory: SessionHistoryItem[];
   privacyOverview: PrivacyOverviewResponse | null;
   busy: boolean;
-  onCreateRoutine?: (payload: { routine_id: string; name: string }) => void;
+  onCreateRoutine?: (payload: { routine_id: string; name: string }) => Promise<boolean> | void;
   onArchiveRoutine?: (routineId: string) => void;
   onUnarchiveRoutine?: (routineId: string) => void;
   onDeleteRoutine?: (routineId: string) => void;
@@ -196,7 +196,7 @@ export function DataPrivacyCentre({
           <form
             className="hg-exp-inline-form"
             style={{ marginTop: "0.75rem" }}
-            onSubmit={(e) => {
+            onSubmit={async (e) => {
               e.preventDefault();
               const clean = newRoutineName.trim();
               if (clean.length < 2) {
@@ -207,11 +207,13 @@ export function DataPrivacyCentre({
                 .replace(/[^a-z0-9]+/g, "-")
                 .replace(/^-|-$/g, "")
                 .slice(0, 32);
-              onCreateRoutine({
+              const ok = await onCreateRoutine({
                 routine_id: `routine-${slug || "custom"}-${Date.now().toString(36)}`,
                 name: clean,
               });
-              setNewRoutineName("");
+              if (ok !== false) {
+                setNewRoutineName("");
+              }
             }}
           >
             <input

@@ -5,6 +5,9 @@ import { buildQrSvgPath, encodeQrMatrix } from "./qrCode.ts";
 import type {
   AccountSummary,
   ActiveParentSnapshot,
+  GatewayStatusResponse,
+  GmailStatusResponse,
+  NasStatusResponse,
   ParentAuthSession,
   PendingTotpSetup,
   PrivacyOverviewResponse,
@@ -22,6 +25,9 @@ export interface SettingsViewProps {
   routines?: RoutineDefinition[];
   sessionsHistory?: SessionHistoryItem[];
   privacyOverview?: PrivacyOverviewResponse | null;
+  gmailStatus?: GmailStatusResponse | null;
+  gatewayStatus?: GatewayStatusResponse | null;
+  nasStatus?: NasStatusResponse | null;
   provisionedUri?: string | null;
   pendingTotp?: PendingTotpSetup | null;
   lastBackupResult: { backup_id: string; scrubbed_rows: number } | null;
@@ -41,7 +47,7 @@ export interface SettingsViewProps {
     enableTotp: boolean,
   ) => Promise<boolean> | void;
   onRemoveAccount?: (accountId: string, username: string) => Promise<boolean> | void;
-  onCreateRoutine?: (payload: { routine_id: string; name: string }) => void;
+  onCreateRoutine?: (payload: { routine_id: string; name: string }) => Promise<boolean> | void;
   onArchiveRoutine?: (routineId: string) => void;
   onUnarchiveRoutine?: (routineId: string) => void;
   onDeleteRoutine?: (routineId: string) => void;
@@ -52,6 +58,10 @@ export interface SettingsViewProps {
     scrub_expired_transcripts: boolean;
   }) => Promise<boolean | void> | void;
   onNavigateTab?: (tab: "routine" | "activity" | "experience") => void;
+  onDisconnectGmail?: () => void;
+  onSyncGmail?: () => void;
+  onToggleOfflineMode?: (offlineMode: boolean) => void;
+  onSyncNasBackups?: () => void;
   onLogout: () => void;
 }
 
@@ -139,6 +149,9 @@ export function SettingsView({
   routines = [],
   sessionsHistory = [],
   privacyOverview = null,
+  gmailStatus = null,
+  gatewayStatus = null,
+  nasStatus = null,
   pendingTotp = null,
   lastBackupResult,
   busy,
@@ -158,6 +171,10 @@ export function SettingsView({
   onDeleteRoutine,
   onHouseholdCleanup,
   onNavigateTab,
+  onDisconnectGmail,
+  onSyncGmail,
+  onToggleOfflineMode,
+  onSyncNasBackups,
   onLogout,
 }: SettingsViewProps) {
   const [stepUpPassword, setStepUpPassword] = useState("");
@@ -595,6 +612,7 @@ export function SettingsView({
               e.preventDefault();
               onStepUp(stepUpPassword, stepUpTotp);
               setStepUpPassword("");
+              setStepUpTotp("");
             }}
           >
             <div className="hg-small" style={{ marginBottom: "0.45rem" }}>
@@ -669,6 +687,30 @@ export function SettingsView({
             <dd>{snapshot?.storage_unavailable ? "Degraded — recovery needed" : "SQLCipher healthy"}</dd>
             <dt>LAN exposure</dt>
             <dd>{readiness?.lan_exposure_allowed ? "Authorized LAN" : "Local loopback only"}</dd>
+            {isAdmin ? (
+              <>
+                <dt>Gmail intelligence</dt>
+                <dd>
+                  {gmailStatus?.status ?? "DISCONNECTED"}
+                  {gmailStatus && !gmailStatus.oauth_configured
+                    ? " (set HOMEGUARD_GMAIL__CLIENT_ID to enable OAuth)"
+                    : " (read-only local sync)"}
+                </dd>
+                <dt>Gateway offline switch</dt>
+                <dd>
+                  {gatewayStatus?.offline_mode
+                    ? "Active — all external internet requests blocked"
+                    : "Allowlisted Gmail OAuth permitted"}
+                </dd>
+                <dt>QNAP NAS TS-231P vault</dt>
+                <dd>
+                  {nasStatus ? `${nasStatus.status} · ${nasStatus.detail}` : gatewayStatus?.nas_status ?? "NOT_CONFIGURED"}
+                  {nasStatus?.connected
+                    ? ` (Backups: ${nasStatus.category_counts.homeguard_backups ?? 0}, Docs: ${nasStatus.category_counts.household_documents ?? 0}, AI KB: ${nasStatus.category_counts.ai_knowledge_base ?? 0})`
+                    : ""}
+                </dd>
+              </>
+            ) : null}
           </dl>
 
           {isAdmin ? (
@@ -689,6 +731,61 @@ export function SettingsView({
               >
                 Run recovery check
               </button>
+              {onNavigateTab ? (
+                <>
+                  <button
+                    type="button"
+                    className="hg-btn"
+                    onClick={() => onNavigateTab("routine")}
+                  >
+                    Open Weekly Intelligence
+                  </button>
+                  <button
+                    type="button"
+                    className="hg-btn"
+                    onClick={() => onNavigateTab("experience")}
+                  >
+                    Open Experience Centre
+                  </button>
+                </>
+              ) : null}
+              {onToggleOfflineMode ? (
+                <button
+                  type="button"
+                  className="hg-btn"
+                  disabled={busy || !authSession.step_up_valid}
+                  onClick={() => onToggleOfflineMode(!Boolean(gatewayStatus?.offline_mode))}
+                >
+                  {gatewayStatus?.offline_mode
+                    ? "Disable Strict Offline Mode"
+                    : "Enable Strict Offline Mode"}
+                </button>
+              ) : null}
+              {gmailStatus?.status === "CONNECTED" && onSyncGmail ? (
+                <button type="button" className="hg-btn" disabled={busy} onClick={onSyncGmail}>
+                  Sync Gmail
+                </button>
+              ) : null}
+              {gmailStatus?.status === "CONNECTED" && onDisconnectGmail ? (
+                <button
+                  type="button"
+                  className="hg-btn hg-btn-danger-outline"
+                  disabled={busy || !authSession.step_up_valid}
+                  onClick={onDisconnectGmail}
+                >
+                  Disconnect Gmail
+                </button>
+              ) : null}
+              {onSyncNasBackups ? (
+                <button
+                  type="button"
+                  className="hg-btn"
+                  disabled={busy || !authSession.step_up_valid || !nasStatus?.connected || !nasStatus?.writable}
+                  onClick={onSyncNasBackups}
+                >
+                  Sync backups to QNAP NAS
+                </button>
+              ) : null}
             </div>
           ) : null}
 
@@ -795,6 +892,7 @@ export function SettingsView({
                   if (ok !== false) {
                     setNewUsername("");
                     setNewPassword("");
+                    setNewEnableTotp(false);
                   }
                 }}
               >

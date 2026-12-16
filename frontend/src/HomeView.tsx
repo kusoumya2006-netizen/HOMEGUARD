@@ -12,6 +12,9 @@ import type {
   ActiveParentStepView,
   DashboardTab,
   DoorStateResponse,
+  GatewayStatusResponse,
+  HouseholdBriefingResponse,
+  HouseholdOverviewResponse,
   ReadinessResponse,
   RoutineDefinition,
 } from "./types.ts";
@@ -31,6 +34,9 @@ export interface HomeViewProps {
   routines: RoutineDefinition[];
   door: DoorStateResponse | null;
   readiness: ReadinessResponse | null;
+  householdOverview?: HouseholdOverviewResponse | null;
+  gatewayStatus?: GatewayStatusResponse | null;
+  briefing?: HouseholdBriefingResponse | null;
   busy: boolean;
   stale?: boolean;
   onConfirmArrival: (sessionId: string) => void;
@@ -43,6 +49,9 @@ export function HomeView({
   routines,
   door,
   readiness,
+  householdOverview = null,
+  gatewayStatus = null,
+  briefing = null,
   busy,
   stale = false,
   onConfirmArrival,
@@ -53,11 +62,18 @@ export function HomeView({
   const micInfo = describeMicState(snapshot?.mic_state);
   const doorSummary = describeDoorHealth(snapshot?.door_adapter_health ?? door?.health_state);
 
+  const primaryRoutine =
+    (snapshot?.routine_id ? routines.find((r) => r.id === snapshot.routine_id) : undefined) ??
+    routines.find((r) => r.id === "routine-demo-arrival") ??
+    routines.find((r) => r.active) ??
+    routines[0] ??
+    null;
+
   const stepsToShow: ActiveParentStepView[] =
     snapshot && snapshot.steps.length > 0
       ? snapshot.steps
-      : routines[0]?.steps.length
-        ? routines[0].steps.map((st) => ({
+      : primaryRoutine?.steps.length
+        ? primaryRoutine.steps.map((st) => ({
             step_id: st.id,
             step_order: st.step_order,
             title: st.title,
@@ -101,6 +117,37 @@ export function HomeView({
   );
 
   const isSimulatedDoor = Boolean(door?.adapter_id?.startsWith("simulator"));
+  const rawDoorHealth = (snapshot?.door_adapter_health ?? door?.health_state ?? "").toLowerCase();
+  const doorBadge = (() => {
+    if (readiness?.checks.door_adapter === "disabled") {
+      return { className: "hg-badge", label: "Hardware pending" };
+    }
+    if (rawDoorHealth === "offline" || rawDoorHealth === "stopped") {
+      return {
+        className: "hg-badge hg-badge-warn",
+        label: isSimulatedDoor ? "Offline (Simulated)" : "Offline",
+      };
+    }
+    if (rawDoorHealth === "degraded") {
+      return {
+        className: "hg-badge hg-badge-warn",
+        label: isSimulatedDoor ? "Intermittent (Simulated)" : "Intermittent",
+      };
+    }
+    if (rawDoorHealth === "healthy" || rawDoorHealth === "ok") {
+      return {
+        className: isSimulatedDoor ? "hg-badge hg-badge-warn" : "hg-badge hg-badge-ok",
+        label: isSimulatedDoor ? "Simulated" : "Ready",
+      };
+    }
+    if (readiness?.checks.door_adapter === "unavailable") {
+      return { className: "hg-badge hg-badge-warn", label: "Unavailable" };
+    }
+    if (isSimulatedDoor) {
+      return { className: "hg-badge hg-badge-warn", label: "Simulated" };
+    }
+    return { className: "hg-badge", label: "Standby" };
+  })();
 
   const doorPhysicalLabel =
     door?.door_state === "OPEN"
@@ -406,22 +453,7 @@ export function HomeView({
                 <strong>Door sensor{isSimulatedDoor ? " (Simulated)" : ""}</strong>
                 <div className="hg-small">{doorSummary}</div>
               </div>
-              <span
-                className={`hg-badge ${
-                  isSimulatedDoor
-                    ? "hg-badge-warn"
-                    : (snapshot?.door_adapter_health ?? door?.health_state ?? "").toLowerCase() ===
-                          "healthy" || readiness?.checks.door_adapter === "ok"
-                      ? "hg-badge-ok"
-                      : ""
-                }`}
-              >
-                {readiness?.checks.door_adapter === "disabled"
-                  ? "Hardware pending"
-                  : isSimulatedDoor
-                    ? "Simulated"
-                    : "Ready"}
-              </span>
+              <span className={doorBadge.className}>{doorBadge.label}</span>
             </div>
 
             <div className="hg-health-row">
@@ -466,6 +498,73 @@ export function HomeView({
           </details>
         </section>
       </div>
+
+      {householdOverview || gatewayStatus ? (
+        <div className="hg-grid-2">
+          <section className="hg-card" aria-label="Household coordinator highlights">
+            <div className="hg-card-header">
+              <div>
+                <p className="hg-eyebrow">Household Pulse</p>
+                <h2 className="hg-card-title">
+                  {householdOverview?.household.name ?? "Primary Household"} highlights
+                </h2>
+              </div>
+              <button type="button" className="hg-btn hg-btn-ghost" onClick={() => onNavigate("family")}>
+                Open Family
+              </button>
+            </div>
+            <dl className="hg-kv">
+              <dt>{briefing?.headline ?? "Proactive briefing"}</dt>
+              <dd>{briefing?.summary ?? "Evaluating household schedules & inventory"}</dd>
+              <dt>Pending chores</dt>
+              <dd>
+                {(householdOverview?.chores ?? []).filter((c) => c.status === "PENDING").length}
+              </dd>
+              <dt>Low-stock alerts</dt>
+              <dd>
+                {(householdOverview?.resources ?? []).filter((r) => r.low_stock).length}
+              </dd>
+              <dt>Upcoming dates</dt>
+              <dd>
+                {(householdOverview?.important_dates ?? [])
+                  .slice(0, 2)
+                  .map((d) => `${d.title} (${d.date_mm_dd})`)
+                  .join(" · ") || "None scheduled"}
+              </dd>
+              <dt>Announcements</dt>
+              <dd>
+                {householdOverview?.announcements[0]?.title ?? "No active announcements"}
+              </dd>
+            </dl>
+          </section>
+
+          <section className="hg-card" aria-label="Integration gateway status">
+            <div className="hg-card-header">
+              <div>
+                <p className="hg-eyebrow">Local-First Gateway</p>
+                <h2 className="hg-card-title">Connected services &amp; offline mode</h2>
+              </div>
+              <button type="button" className="hg-btn hg-btn-ghost" onClick={() => onNavigate("operations")}>
+                Operations
+              </button>
+            </div>
+            <dl className="hg-kv">
+              <dt>Connectivity policy</dt>
+              <dd>
+                {gatewayStatus?.offline_mode
+                  ? "Strict Offline Mode (external egress paused)"
+                  : "Local-first with allowlisted Gmail gateway"}
+              </dd>
+              <dt>Local AI (Ollama)</dt>
+              <dd>{gatewayStatus?.local_ai.detail ?? "Deterministic offline companion ready"}</dd>
+              <dt>Home Assistant</dt>
+              <dd>{gatewayStatus?.home_assistant.mode ?? "SIMULATOR_FALLBACK"}</dd>
+              <dt>Gmail sync</dt>
+              <dd>{gatewayStatus?.gmail_status ?? "DISCONNECTED"}</dd>
+            </dl>
+          </section>
+        </div>
+      ) : null}
     </div>
   );
 }

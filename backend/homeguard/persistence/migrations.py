@@ -690,6 +690,240 @@ def _build_v5_sql() -> str:
     """
 
 
+def _build_v6_sql() -> str:
+    """Migration v6: encrypted Gmail OAuth connections, synced references, and proposed tasks."""
+    return """
+    CREATE TABLE IF NOT EXISTS GMAIL_CONNECTIONS (
+        account_id TEXT PRIMARY KEY REFERENCES PARENT_ACCOUNTS(id) ON DELETE CASCADE,
+        status TEXT NOT NULL CHECK(
+            status IN ('DISCONNECTED', 'CONNECTED', 'TOKEN_EXPIRED', 'REVOKED', 'ERROR')
+        ),
+        granted_scope TEXT NOT NULL,
+        token_json_enc TEXT NOT NULL,
+        token_expires_at_utc TEXT,
+        account_hint TEXT,
+        last_sync_at_utc TEXT,
+        last_sync_status TEXT,
+        last_error_code TEXT,
+        updated_at_utc TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS GMAIL_SYNCED_SOURCES (
+        message_id TEXT PRIMARY KEY,
+        account_id TEXT NOT NULL REFERENCES PARENT_ACCOUNTS(id) ON DELETE CASCADE,
+        thread_id TEXT,
+        subject_summary TEXT NOT NULL,
+        sender_label TEXT NOT NULL,
+        received_at_utc TEXT,
+        classification TEXT NOT NULL CHECK(classification IN ('RELEVANT', 'IGNORED')),
+        source_reference TEXT NOT NULL,
+        synced_at_utc TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_gmail_sources_account_synced
+        ON GMAIL_SYNCED_SOURCES(account_id, synced_at_utc DESC);
+
+    CREATE TABLE IF NOT EXISTS PROPOSED_WEEKLY_TASKS (
+        id TEXT PRIMARY KEY,
+        account_id TEXT NOT NULL REFERENCES PARENT_ACCOUNTS(id) ON DELETE CASCADE,
+        fingerprint_sha256 TEXT NOT NULL,
+        source_message_id TEXT REFERENCES GMAIL_SYNCED_SOURCES(message_id) ON DELETE SET NULL,
+        source_reference TEXT NOT NULL,
+        title TEXT NOT NULL,
+        description TEXT NOT NULL,
+        category TEXT NOT NULL CHECK(
+            category IN (
+                'HOMEWORK',
+                'EXAM',
+                'SCHOOL_EVENT',
+                'PROJECT',
+                'EXTRACURRICULAR',
+                'CLASS_TUITION',
+                'PARENT_TEACHER',
+                'RECURRING_RESPONSIBILITY'
+            )
+        ),
+        activity_kind TEXT NOT NULL CHECK(activity_kind IN ('DEADLINE', 'SCHEDULED_ACTIVITY')),
+        weekday TEXT NOT NULL CHECK(
+            weekday IN (
+                'MONDAY',
+                'TUESDAY',
+                'WEDNESDAY',
+                'THURSDAY',
+                'FRIDAY',
+                'SATURDAY',
+                'SUNDAY',
+                'UNSCHEDULED'
+            )
+        ),
+        due_date_local TEXT,
+        scheduled_time_local TEXT,
+        duration_minutes INTEGER NOT NULL DEFAULT 30 CHECK(duration_minutes BETWEEN 5 AND 480),
+        recurrence TEXT NOT NULL CHECK(recurrence IN ('ONCE', 'WEEKLY', 'WEEKDAYS', 'DAILY')),
+        confidence TEXT NOT NULL CHECK(confidence IN ('HIGH', 'MEDIUM', 'LOW')),
+        ambiguity_note TEXT,
+        status TEXT NOT NULL DEFAULT 'PROPOSED' CHECK(
+            status IN ('PROPOSED', 'APPROVED', 'REJECTED')
+        ),
+        approved_routine_id TEXT REFERENCES ROUTINES(id) ON DELETE SET NULL,
+        approved_step_id TEXT,
+        extracted_at_utc TEXT NOT NULL,
+        reviewed_at_utc TEXT,
+        reviewed_by_account_id TEXT
+    );
+    CREATE INDEX IF NOT EXISTS idx_proposed_weekly_tasks_account_status
+        ON PROPOSED_WEEKLY_TASKS(account_id, status, weekday);
+    CREATE INDEX IF NOT EXISTS idx_proposed_weekly_tasks_fingerprint
+        ON PROPOSED_WEEKLY_TASKS(account_id, fingerprint_sha256);
+    """
+
+
+def _build_v7_sql() -> str:
+    """Migration v7: Family Intelligence, Chores, Resources, Memory, Devices, & Maintenance."""
+    return """
+    CREATE TABLE IF NOT EXISTS HOUSEHOLDS (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        locale TEXT NOT NULL DEFAULT 'en-US',
+        timezone_name TEXT NOT NULL DEFAULT 'Local',
+        created_at_utc TEXT NOT NULL,
+        updated_at_utc TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS FAMILY_MEMBERS (
+        id TEXT PRIMARY KEY,
+        household_id TEXT NOT NULL REFERENCES HOUSEHOLDS(id) ON DELETE CASCADE,
+        display_name TEXT NOT NULL,
+        member_role TEXT NOT NULL CHECK(
+            member_role IN ('ADMIN_PARENT', 'ADULT', 'CAREGIVER', 'CHILD', 'GRANDPARENT', 'GUEST')
+        ),
+        linked_account_id TEXT REFERENCES PARENT_ACCOUNTS(id) ON DELETE SET NULL,
+        birthday_mm_dd TEXT,
+        preferences_json TEXT NOT NULL DEFAULT '{}',
+        private_notes_enc TEXT,
+        visibility_scope TEXT NOT NULL DEFAULT 'HOUSEHOLD_SHARED' CHECK(
+            visibility_scope IN ('HOUSEHOLD_SHARED', 'PARENT_PRIVATE')
+        ),
+        active INTEGER NOT NULL DEFAULT 1 CHECK(active IN (0, 1)),
+        created_at_utc TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_family_members_household
+        ON FAMILY_MEMBERS(household_id, active);
+
+    CREATE TABLE IF NOT EXISTS HOUSEHOLD_ANNOUNCEMENTS (
+        id TEXT PRIMARY KEY,
+        household_id TEXT NOT NULL REFERENCES HOUSEHOLDS(id) ON DELETE CASCADE,
+        author_account_id TEXT NOT NULL,
+        title TEXT NOT NULL,
+        body TEXT NOT NULL,
+        audience TEXT NOT NULL DEFAULT 'ALL_MEMBERS' CHECK(
+            audience IN ('ALL_MEMBERS', 'ADULTS_ONLY', 'CHILDREN')
+        ),
+        pinned INTEGER NOT NULL DEFAULT 0 CHECK(pinned IN (0, 1)),
+        created_at_utc TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS IMPORTANT_DATES (
+        id TEXT PRIMARY KEY,
+        household_id TEXT NOT NULL REFERENCES HOUSEHOLDS(id) ON DELETE CASCADE,
+        title TEXT NOT NULL,
+        date_mm_dd TEXT NOT NULL,
+        full_date_local TEXT,
+        category TEXT NOT NULL CHECK(
+            category IN ('BIRTHDAY', 'SCHOOL_HOLIDAY', 'APPOINTMENT', 'FAMILY_EVENT')
+        ),
+        member_id TEXT REFERENCES FAMILY_MEMBERS(id) ON DELETE SET NULL,
+        visibility_scope TEXT NOT NULL DEFAULT 'HOUSEHOLD_SHARED' CHECK(
+            visibility_scope IN ('HOUSEHOLD_SHARED', 'PARENT_PRIVATE')
+        ),
+        created_at_utc TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS HOUSEHOLD_CHORES (
+        id TEXT PRIMARY KEY,
+        household_id TEXT NOT NULL REFERENCES HOUSEHOLDS(id) ON DELETE CASCADE,
+        title TEXT NOT NULL,
+        assigned_member_id TEXT REFERENCES FAMILY_MEMBERS(id) ON DELETE SET NULL,
+        assigned_member_name TEXT NOT NULL,
+        recurrence TEXT NOT NULL DEFAULT 'ONCE' CHECK(
+            recurrence IN ('ONCE', 'DAILY', 'WEEKDAYS', 'WEEKLY')
+        ),
+        weekday TEXT NOT NULL DEFAULT 'UNSCHEDULED',
+        age_appropriate_note TEXT,
+        due_date_local TEXT,
+        status TEXT NOT NULL DEFAULT 'PENDING' CHECK(status IN ('PENDING', 'COMPLETED')),
+        reminder_count INTEGER NOT NULL DEFAULT 0 CHECK(reminder_count >= 0),
+        max_reminders INTEGER NOT NULL DEFAULT 3 CHECK(max_reminders BETWEEN 1 AND 3),
+        completed_at_utc TEXT,
+        completed_by TEXT,
+        created_at_utc TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS HOUSEHOLD_RESOURCES (
+        id TEXT PRIMARY KEY,
+        household_id TEXT NOT NULL REFERENCES HOUSEHOLDS(id) ON DELETE CASCADE,
+        name TEXT NOT NULL,
+        category TEXT NOT NULL CHECK(category IN ('GROCERY', 'PANTRY', 'ESSENTIAL')),
+        quantity INTEGER NOT NULL DEFAULT 1 CHECK(quantity >= 0),
+        unit TEXT NOT NULL DEFAULT 'item',
+        low_stock_threshold INTEGER NOT NULL DEFAULT 1 CHECK(low_stock_threshold >= 0),
+        expires_on_local TEXT,
+        is_recurring INTEGER NOT NULL DEFAULT 0 CHECK(is_recurring IN (0, 1)),
+        in_shopping_list INTEGER NOT NULL DEFAULT 0 CHECK(in_shopping_list IN (0, 1)),
+        updated_at_utc TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS HOUSEHOLD_MEMORY (
+        id TEXT PRIMARY KEY,
+        household_id TEXT NOT NULL REFERENCES HOUSEHOLDS(id) ON DELETE CASCADE,
+        owner_account_id TEXT NOT NULL,
+        category TEXT NOT NULL CHECK(
+            category IN (
+                'PREFERENCE',
+                'HOUSEHOLD_INSTRUCTION',
+                'APPLIANCE_INFO',
+                'IMPORTANT_DATE',
+                'MAINTENANCE_NOTE',
+                'ROUTINE_NOTE'
+            )
+        ),
+        title TEXT NOT NULL,
+        content TEXT NOT NULL,
+        visibility_scope TEXT NOT NULL DEFAULT 'HOUSEHOLD_SHARED' CHECK(
+            visibility_scope IN ('HOUSEHOLD_SHARED', 'PARENT_PRIVATE')
+        ),
+        active INTEGER NOT NULL DEFAULT 1 CHECK(active IN (0, 1)),
+        created_at_utc TEXT NOT NULL,
+        updated_at_utc TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS HOME_DEVICES (
+        id TEXT PRIMARY KEY,
+        source TEXT NOT NULL CHECK(source IN ('home_assistant', 'simulator', 'switchbot_deferred')),
+        entity_id TEXT NOT NULL UNIQUE,
+        name TEXT NOT NULL,
+        domain TEXT NOT NULL CHECK(
+            domain IN ('door', 'lock', 'light', 'climate', 'sensor', 'appliance', 'switch')
+        ),
+        state_text TEXT NOT NULL,
+        attributes_json TEXT NOT NULL DEFAULT '{}',
+        controllable INTEGER NOT NULL DEFAULT 0 CHECK(controllable IN (0, 1)),
+        available INTEGER NOT NULL DEFAULT 1 CHECK(available IN (0, 1)),
+        last_seen_utc TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS MAINTENANCE_REMINDERS (
+        id TEXT PRIMARY KEY,
+        household_id TEXT NOT NULL REFERENCES HOUSEHOLDS(id) ON DELETE CASCADE,
+        title TEXT NOT NULL,
+        area TEXT NOT NULL,
+        interval_days INTEGER NOT NULL DEFAULT 90 CHECK(interval_days >= 1),
+        next_due_local TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'PENDING' CHECK(status IN ('PENDING', 'COMPLETED')),
+        last_completed_utc TEXT
+    );
+    """
+
+
 @dataclass(frozen=True, slots=True)
 class Migration:
     """Single forward-only SQL migration step."""
@@ -728,6 +962,16 @@ MIGRATIONS: tuple[Migration, ...] = (
         version=5,
         name="0005_parent_totp_requirement",
         sql=_build_v5_sql(),
+    ),
+    Migration(
+        version=6,
+        name="0006_gmail_oauth_and_proposed_weekly_tasks",
+        sql=_build_v6_sql(),
+    ),
+    Migration(
+        version=7,
+        name="0007_household_platform_domains",
+        sql=_build_v7_sql(),
     ),
 )
 

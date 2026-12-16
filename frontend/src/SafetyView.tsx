@@ -11,6 +11,7 @@ export interface SafetyViewProps {
   onClearEmergency: (alertId: string) => void;
   onAuthorizeRecovery: () => void;
   onStepUp: (password: string, totpCode: string) => void;
+  onOpenActivity?: () => void;
 }
 
 export function SafetyView({
@@ -22,6 +23,7 @@ export function SafetyView({
   onClearEmergency,
   onAuthorizeRecovery,
   onStepUp,
+  onOpenActivity,
 }: SafetyViewProps) {
   const [confirmClear, setConfirmClear] = useState(false);
   const [stepUpPassword, setStepUpPassword] = useState("");
@@ -244,6 +246,7 @@ export function SafetyView({
               e.preventDefault();
               onStepUp(stepUpPassword, stepUpTotp);
               setStepUpPassword("");
+              setStepUpTotp("");
             }}
           >
             <div className="hg-form-grid">
@@ -276,6 +279,13 @@ export function SafetyView({
             </div>
           </form>
         </section>
+      ) : null}
+      {onOpenActivity ? (
+        <div className="hg-actions" style={{ justifyContent: "flex-end" }}>
+          <button type="button" className="hg-btn hg-btn-sm" onClick={onOpenActivity}>
+            View Audit &amp; Live Activity Timeline
+          </button>
+        </div>
       ) : null}
     </div>
   );

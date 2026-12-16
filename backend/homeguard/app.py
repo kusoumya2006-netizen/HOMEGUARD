@@ -14,7 +14,8 @@ from pathlib import Path
 
 import uvicorn
 from fastapi import FastAPI, Request, Response, status
-from fastapi.responses import JSONResponse
+from fastapi.responses import FileResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
 from speech_worker import SpeechWorkerService
 
 from homeguard import __version__
@@ -26,6 +27,7 @@ from homeguard.adapters.door import (
     DoorAdapterPort,
     SimulatorAdapter,
 )
+from homeguard.adapters.home_assistant import HomeAssistantAdapter
 from homeguard.adapters.speech import (
     LocalAudioPlaybackAdapter,
     MacOSNativeSTTProvider,
@@ -40,13 +42,18 @@ from homeguard.api.dev_simulator import router as dev_simulator_router
 from homeguard.api.events import EventBus
 from homeguard.api.events import router as events_router
 from homeguard.api.experience import router as experience_router
+from homeguard.api.gmail import router as gmail_router
 from homeguard.api.health import RuntimeStatus
 from homeguard.api.health import router as health_router
+from homeguard.api.household import router as household_router
 from homeguard.api.parent import router as parent_router
+from homeguard.companion import CompanionService, OllamaClient
 from homeguard.config import HomeguardSettings, configure_logging, load_settings
 from homeguard.config.logging import log_diagnostic
 from homeguard.domain.enums import EnvironmentMode
 from homeguard.experience import ExperienceDemoManager, HomeguardGuideService
+from homeguard.gateway import IntegrationGateway
+from homeguard.gmail import GmailOAuthClient, GmailRepository, GmailSyncService
 from homeguard.orchestrator import ArrivalController, OperationalRecoveryCoordinator
 from homeguard.persistence import (
     AuthRepository,
@@ -68,6 +75,8 @@ from homeguard.persistence import (
     open_encrypted_connection,
     reconcile_pending_privacy_cleanup,
 )
+from homeguard.persistence.household_repository import HouseholdRepository
+from homeguard.persistence.nas_storage import QnapNasStorageService
 from homeguard.safety import SafetyCoordinator
 from homeguard.security import AuthSessionStore, LoginRateLimiter, hash_password
 from homeguard.tasks import (
@@ -304,6 +313,44 @@ def create_app(
                 key_provider=resolved_provider,
                 writer_coordinator=coordinator,
             )
+            resolved_gateway = IntegrationGateway(resolved_settings.gateway)
+            resolved_gmail_repo = GmailRepository(
+                db_path=db_path,
+                key_provider=resolved_provider,
+                writer_coordinator=coordinator,
+            )
+            resolved_gmail_oauth = GmailOAuthClient(
+                settings=resolved_settings.gmail,
+                repository=resolved_gmail_repo,
+                gateway=resolved_gateway,
+            )
+            resolved_gmail_sync = GmailSyncService(
+                settings=resolved_settings.gmail,
+                oauth_client=resolved_gmail_oauth,
+                repository=resolved_gmail_repo,
+                gateway=resolved_gateway,
+            )
+            resolved_household_repo = HouseholdRepository(
+                db_path=db_path,
+                key_provider=resolved_provider,
+                writer_coordinator=coordinator,
+            )
+            resolved_household_repo.ensure_default_household()
+            resolved_ha_adapter = HomeAssistantAdapter(
+                settings=resolved_settings.home_assistant,
+                gateway=resolved_gateway,
+            )
+            resolved_ollama_client = OllamaClient(
+                settings=resolved_settings.local_ai,
+                gateway=resolved_gateway,
+            )
+            resolved_companion_svc = CompanionService(
+                household_repo=resolved_household_repo,
+                ollama_client=resolved_ollama_client,
+                gmail_repo=resolved_gmail_repo,
+                ha_adapter=resolved_ha_adapter,
+            )
+            resolved_nas_service = QnapNasStorageService(resolved_settings.nas)
             if (
                 resolved_settings.app.environment != EnvironmentMode.LOCAL_APPLIANCE
                 and resolved_settings.security.dev_bootstrap_admin_username
@@ -409,6 +456,14 @@ def create_app(
                 safety_coordinator=resolved_safety_coordinator,
             )
             application.state.auth_repository = resolved_auth_repo
+            application.state.integration_gateway = resolved_gateway
+            application.state.gmail_repository = resolved_gmail_repo
+            application.state.gmail_oauth_client = resolved_gmail_oauth
+            application.state.gmail_sync_service = resolved_gmail_sync
+            application.state.household_repository = resolved_household_repo
+            application.state.home_assistant_adapter = resolved_ha_adapter
+            application.state.companion_service = resolved_companion_svc
+            application.state.nas_storage_service = resolved_nas_service
             application.state.session_repository = resolved_session_repo
             application.state.safety_repository = resolved_safety_repo
             application.state.reminder_repository = resolved_reminder_repo
@@ -561,6 +616,13 @@ def create_app(
     app.state.settings = resolved_settings
     app.state.runtime = runtime_status
     app.state.auth_repository = None
+    app.state.integration_gateway = None
+    app.state.gmail_repository = None
+    app.state.gmail_oauth_client = None
+    app.state.gmail_sync_service = None
+    app.state.household_repository = None
+    app.state.home_assistant_adapter = None
+    app.state.companion_service = None
     app.state.auth_session_store = AuthSessionStore(
         idle_timeout_sec=float(resolved_settings.security.session_idle_timeout_sec),
         max_lifetime_sec=float(resolved_settings.security.session_max_lifetime_sec),
@@ -634,8 +696,22 @@ def create_app(
     app.include_router(events_router)
     app.include_router(parent_router)
     app.include_router(experience_router)
+    app.include_router(gmail_router)
+    app.include_router(household_router)
     if resolved_settings.is_dev_simulator_enabled:
         app.include_router(dev_simulator_router)
+
+    dist_dir = Path(__file__).resolve().parents[2] / "frontend" / "dist"
+    index_file = dist_dir / "index.html"
+    if index_file.is_file():
+        assets_dir = dist_dir / "assets"
+        if assets_dir.is_dir():
+            app.mount("/assets", StaticFiles(directory=str(assets_dir)), name="frontend-assets")
+
+        @app.get("/", include_in_schema=False)
+        async def serve_built_frontend_root() -> FileResponse:
+            return FileResponse(index_file)
+
     return app
 
 

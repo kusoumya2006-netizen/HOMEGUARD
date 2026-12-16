@@ -138,8 +138,8 @@ class UpsertRoutineStepRequest(BaseModel):
     prompt_template: str = Field(min_length=1, max_length=500)
     verification_mode: VerificationStatus
     is_blocking: bool = False
-    reminder_interval_sec: int = Field(default=180, ge=15, le=3600)
-    max_reminders: int = Field(default=3, ge=0, le=20)
+    reminder_interval_sec: int = Field(default=180, ge=60, le=3600)
+    max_reminders: int = Field(default=3, ge=1, le=5)
     sensor_id: str | None = Field(default=None, max_length=128)
     expected_sensor_event: str | None = Field(default=None, max_length=128)
     established_physical_fact: str | None = Field(default=None, max_length=256)

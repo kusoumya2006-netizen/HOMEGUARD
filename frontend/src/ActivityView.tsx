@@ -87,6 +87,7 @@ export function ActivityView({
                 e.preventDefault();
                 onStepUp(stepUpPassword, stepUpTotp);
                 setStepUpPassword("");
+                setStepUpTotp("");
               }}
             >
               <div className="hg-form-grid">

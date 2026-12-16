@@ -224,7 +224,7 @@ a:focus-visible {
   max-width: 1120px;
   width: 100%;
   margin: 0 auto;
-  padding: 1.75rem 1.5rem 3rem;
+  padding: 1.75rem 1.5rem 5.25rem;
   flex: 1;
 }
 
@@ -380,7 +380,8 @@ a:focus-visible {
   border-color: #ebc9bc;
 }
 
-.hg-badge-critical {
+.hg-badge-critical,
+.hg-badge-danger {
   background: var(--hg-crimson);
   color: #ffffff;
   border-color: var(--hg-crimson);
@@ -432,6 +433,26 @@ a:focus-visible {
   background: var(--hg-crimson);
   border-color: var(--hg-crimson);
   color: #ffffff;
+}
+
+.hg-btn-warn {
+  background: var(--hg-amber);
+  border-color: var(--hg-amber);
+  color: #ffffff;
+}
+
+.hg-btn-warn:hover:not(:disabled) {
+  filter: brightness(0.94);
+}
+
+.hg-btn-subtle {
+  background: var(--hg-stone);
+  border-color: var(--hg-border);
+  color: var(--hg-slate);
+}
+
+.hg-btn-subtle:hover:not(:disabled) {
+  background: var(--hg-stone-deep);
 }
 
 .hg-btn-ghost {
@@ -558,6 +579,16 @@ a:focus-visible {
   margin: 0;
   color: var(--hg-charcoal);
   word-break: break-word;
+}
+
+@media (max-width: 520px) {
+  .hg-kv {
+    grid-template-columns: 1fr;
+    gap: 0.2rem;
+  }
+  .hg-kv dt:not(:first-child) {
+    margin-top: 0.35rem;
+  }
 }
 
 .hg-form-grid {
@@ -1005,6 +1036,22 @@ a:focus-visible {
   align-items: center;
   gap: 0.65rem;
   font-size: 0.9rem;
+}
+
+.hg-banner-info {
+  border-color: var(--hg-border);
+  background: var(--hg-ivory);
+}
+
+.hg-exp-hero {
+  background: linear-gradient(160deg, var(--hg-card) 0%, var(--hg-ivory) 100%);
+}
+
+.hg-step-card {
+  padding: 1rem 1.1rem;
+  border-radius: 12px;
+  border: 1px solid var(--hg-border);
+  background: var(--hg-ivory);
 }
 
 .hg-guide-launcher {

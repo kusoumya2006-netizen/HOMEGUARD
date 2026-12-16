@@ -106,6 +106,7 @@ class StorageHealthProbe:
 
 _SQLCIPHER_VFS_LOCK = threading.RLock()
 _DEFAULT_VFS_LOCK_TIMEOUT_SEC = 10.0
+_CACHED_SQLCIPHER_MODULE: _SqlCipherModule | None = None
 
 
 @contextmanager
@@ -275,6 +276,10 @@ class PrimaryWriterCoordinator:
 
 def load_sqlcipher_module() -> _SqlCipherModule:
     """Load the SQLCipher DB-API binding and verify encryption support; never fall back."""
+    global _CACHED_SQLCIPHER_MODULE
+    cached = _CACHED_SQLCIPHER_MODULE
+    if cached is not None:
+        return cached
     last_exc: Exception | None = None
     for module_name in ("sqlcipher3", "pysqlcipher3.dbapi2"):
         try:
@@ -285,6 +290,8 @@ def load_sqlcipher_module() -> _SqlCipherModule:
         typed_mod = cast(_SqlCipherModule, mod)
         try:
             with _acquire_vfs_lock("probe"):
+                if _CACHED_SQLCIPHER_MODULE is not None:
+                    return _CACHED_SQLCIPHER_MODULE
                 probe_conn = typed_mod.connect(":memory:", isolation_level=None)
                 try:
                     row = probe_conn.execute("PRAGMA cipher_version;").fetchone()
@@ -295,6 +302,7 @@ def load_sqlcipher_module() -> _SqlCipherModule:
             last_exc = exc
             continue
         if cipher_ver:
+            _CACHED_SQLCIPHER_MODULE = typed_mod
             return typed_mod
     raise SqlCipherUnavailableError(
         "SQLCipher Python binding with active cipher_version is unavailable; "

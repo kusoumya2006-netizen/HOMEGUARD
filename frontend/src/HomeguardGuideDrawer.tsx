@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import type { DashboardTab, GuideResponse } from "./types.ts";
 
 export interface GuideMessageItem {
@@ -36,6 +36,22 @@ const DEFAULT_SUGGESTIONS: Record<DashboardTab, string[]> = {
   routine: [
     "Show me how a completed routine is recorded.",
     "How does voice task completion work?",
+    "How does this work?",
+  ],
+  family: [
+    "How does HOMEGUARD keep private parent notes isolated?",
+    "How does this work?",
+  ],
+  operations: [
+    "What happens when Home Assistant or SwitchBot disconnects?",
+    "How does this work?",
+  ],
+  resources: [
+    "How are low-stock and recurring groceries tracked locally?",
+    "How does this work?",
+  ],
+  companion: [
+    "How does local Ollama + Qwen work without cloud AI?",
     "How does this work?",
   ],
   safety: [
@@ -83,25 +99,22 @@ export function HomeguardGuideDrawer({
     ? latestAssistant.suggested_questions
     : DEFAULT_SUGGESTIONS[activeTab];
 
-  useEffect(() => {
-    if (open && messages.length === 0) {
-      void onAsk({
-        question: "How does this work?",
-        skillLevel,
-        presentationMode,
-      });
-    }
-    // Only auto-greet once when opened empty.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open]);
-
   if (!open) {
     return (
       <button
         type="button"
         className="hg-guide-launcher"
         aria-label="Open HOMEGUARD Guide"
-        onClick={onToggleOpen}
+        onClick={() => {
+          if (messages.length === 0) {
+            void onAsk({
+              question: "How does this work?",
+              skillLevel,
+              presentationMode,
+            });
+          }
+          onToggleOpen();
+        }}
       >
         <span aria-hidden="true">✦</span>
         <span>HOMEGUARD Guide</span>

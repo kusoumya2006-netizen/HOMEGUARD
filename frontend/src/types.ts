@@ -285,7 +285,11 @@ export interface ReadinessResponse {
 
 export type DashboardTab =
   | "home"
+  | "family"
   | "routine"
+  | "operations"
+  | "resources"
+  | "companion"
   | "safety"
   | "activity"
   | "experience"
@@ -484,4 +488,321 @@ export interface HouseholdCleanupResponse {
   archived_routines: string[];
   scrubbed_expired_transcript_rows: number;
   preserved: string[];
+}
+
+export type GmailConnectionStatus =
+  | "DISCONNECTED"
+  | "CONNECTED"
+  | "TOKEN_EXPIRED"
+  | "REVOKED"
+  | "ERROR";
+
+export type TaskWeekday =
+  | "MONDAY"
+  | "TUESDAY"
+  | "WEDNESDAY"
+  | "THURSDAY"
+  | "FRIDAY"
+  | "SATURDAY"
+  | "SUNDAY"
+  | "UNSCHEDULED";
+
+export type RecurrencePattern = "ONCE" | "WEEKLY" | "WEEKDAYS" | "DAILY";
+
+export type ExtractionConfidence = "HIGH" | "MEDIUM" | "LOW";
+
+export interface GmailStatusResponse {
+  oauth_configured: boolean;
+  required_scope: string;
+  redirect_uri: string;
+  setup_requirements: string[];
+  status: GmailConnectionStatus;
+  granted_scope: string | null;
+  token_expires_at_utc: string | null;
+  account_hint: string | null;
+  last_sync_at_utc: string | null;
+  last_sync_status: string | null;
+  last_error_code: string | null;
+}
+
+export interface ProposedWeeklyTask {
+  id: string;
+  source_message_id: string | null;
+  source_reference: string;
+  title: string;
+  description: string;
+  category: string;
+  activity_kind: "DEADLINE" | "SCHEDULED_ACTIVITY";
+  weekday: TaskWeekday;
+  due_date_local: string | null;
+  scheduled_time_local: string | null;
+  duration_minutes: number;
+  recurrence: RecurrencePattern;
+  confidence: ExtractionConfidence;
+  ambiguity_note: string | null;
+  status: "PROPOSED" | "APPROVED" | "REJECTED";
+  approved_routine_id: string | null;
+  approved_step_id: string | null;
+  extracted_at_utc: string;
+  reviewed_at_utc: string | null;
+}
+
+export interface WeeklyScheduleConflict {
+  weekday: TaskWeekday;
+  task_a_id: string;
+  task_a_title: string;
+  task_b_id: string;
+  task_b_title: string;
+  time_range: string;
+  reason: string;
+}
+
+export interface WeeklyPlacementSuggestion {
+  task_id: string;
+  suggested_weekday: TaskWeekday;
+  suggested_time_local: string;
+  reason: string;
+}
+
+export interface WeeklyPlanResponse {
+  grouped_by_weekday: Record<string, ProposedWeeklyTask[]>;
+  pending_approvals: ProposedWeeklyTask[];
+  approved_tasks: ProposedWeeklyTask[];
+  recurring_tasks: ProposedWeeklyTask[];
+  conflicts: WeeklyScheduleConflict[];
+  suggestions: WeeklyPlacementSuggestion[];
+}
+
+export type FamilyMemberRole =
+  | "ADMIN_PARENT"
+  | "ADULT"
+  | "CAREGIVER"
+  | "CHILD"
+  | "GRANDPARENT"
+  | "GUEST";
+
+export interface HouseholdProfile {
+  id: string;
+  name: string;
+  locale: string;
+  timezone_name: string;
+  created_at_utc: string;
+  updated_at_utc: string;
+}
+
+export interface FamilyMember {
+  id: string;
+  household_id: string;
+  display_name: string;
+  member_role: FamilyMemberRole;
+  linked_account_id: string | null;
+  birthday_mm_dd: string | null;
+  preferences: Record<string, unknown>;
+  private_notes: string | null;
+  visibility_scope: "HOUSEHOLD_SHARED" | "PARENT_PRIVATE";
+  active: boolean;
+  created_at_utc: string;
+}
+
+export interface HouseholdAnnouncement {
+  id: string;
+  household_id: string;
+  author_account_id: string;
+  title: string;
+  body: string;
+  audience: "ALL_MEMBERS" | "ADULTS_ONLY" | "CHILDREN";
+  pinned: boolean;
+  created_at_utc: string;
+}
+
+export interface ImportantDateItem {
+  id: string;
+  household_id: string;
+  title: string;
+  date_mm_dd: string;
+  full_date_local: string | null;
+  category: "BIRTHDAY" | "SCHOOL_HOLIDAY" | "APPOINTMENT" | "FAMILY_EVENT";
+  member_id: string | null;
+  visibility_scope: "HOUSEHOLD_SHARED" | "PARENT_PRIVATE";
+  created_at_utc: string;
+}
+
+export interface HouseholdChore {
+  id: string;
+  household_id: string;
+  title: string;
+  assigned_member_id: string | null;
+  assigned_member_name: string;
+  recurrence: RecurrencePattern;
+  weekday: string;
+  age_appropriate_note: string | null;
+  due_date_local: string | null;
+  status: "PENDING" | "COMPLETED";
+  reminder_count: number;
+  max_reminders: number;
+  completed_at_utc: string | null;
+  completed_by: string | null;
+  created_at_utc: string;
+}
+
+export interface HouseholdResourceItem {
+  id: string;
+  household_id: string;
+  name: string;
+  category: "GROCERY" | "PANTRY" | "ESSENTIAL";
+  quantity: number;
+  unit: string;
+  low_stock_threshold: number;
+  expires_on_local: string | null;
+  is_recurring: boolean;
+  in_shopping_list: boolean;
+  low_stock: boolean;
+  updated_at_utc: string;
+}
+
+export interface HouseholdMemoryEntry {
+  id: string;
+  household_id: string;
+  owner_account_id: string;
+  category:
+    | "PREFERENCE"
+    | "HOUSEHOLD_INSTRUCTION"
+    | "APPLIANCE_INFO"
+    | "IMPORTANT_DATE"
+    | "MAINTENANCE_NOTE"
+    | "ROUTINE_NOTE";
+  title: string;
+  content: string;
+  visibility_scope: "HOUSEHOLD_SHARED" | "PARENT_PRIVATE";
+  active: boolean;
+  created_at_utc: string;
+  updated_at_utc: string;
+}
+
+export interface MaintenanceReminder {
+  id: string;
+  household_id: string;
+  title: string;
+  area: string;
+  interval_days: number;
+  next_due_local: string;
+  status: "PENDING" | "COMPLETED";
+  last_completed_utc: string | null;
+}
+
+export interface HouseholdOverviewResponse {
+  household: HouseholdProfile;
+  members: FamilyMember[];
+  announcements: HouseholdAnnouncement[];
+  important_dates: ImportantDateItem[];
+  chores: HouseholdChore[];
+  resources: HouseholdResourceItem[];
+  memories: HouseholdMemoryEntry[];
+  maintenance: MaintenanceReminder[];
+}
+
+export interface HomeOperationDevice {
+  entity_id: string;
+  name: string;
+  domain: string;
+  state: string;
+  source: string;
+  controllable: boolean;
+  available: boolean;
+  attributes: Record<string, unknown>;
+  last_updated_utc: string;
+}
+
+export interface OperationsDevicesResponse {
+  configured: boolean;
+  connected: boolean;
+  mode: string;
+  detail: string;
+  devices: HomeOperationDevice[];
+  maintenance: MaintenanceReminder[];
+}
+
+export interface ProactiveRecommendation {
+  id: string;
+  category: string;
+  urgency: "high" | "medium" | "low";
+  title: string;
+  why: string;
+  suggested_action_label: string;
+  requires_confirmation: boolean;
+  confirmed_fact: boolean;
+  action_kind: string | null;
+  action_payload: Record<string, unknown> | null;
+}
+
+export interface HouseholdBriefingResponse {
+  horizon: "morning" | "afternoon" | "evening" | "weekly";
+  headline: string;
+  summary: string;
+  confirmed_facts: string[];
+  recommendations: ProactiveRecommendation[];
+  schedule_conflicts: Array<Record<string, string>>;
+  engine_used: "ollama_local" | "deterministic_fallback";
+  model_name: string;
+  generated_at_utc: string;
+}
+
+export interface CompanionChatResponse {
+  reply: string;
+  engine_used: "ollama_local" | "deterministic_fallback";
+  model_name: string;
+  offline_fallback_used: boolean;
+  cloud_ai_used: boolean;
+  memory_hits: number;
+  proposed_action: Record<string, unknown> | null;
+  executed_action: Record<string, unknown> | null;
+  safety_note: string;
+  briefing_horizon?: string;
+  recommendations?: ProactiveRecommendation[];
+}
+
+export interface NasStatusResponse {
+  configured: boolean;
+  connected: boolean;
+  writable: boolean;
+  status: "NOT_CONFIGURED" | "DISCONNECTED" | "READ_ONLY" | "CONNECTED";
+  host: string | null;
+  share_name: string;
+  mount_path: string | null;
+  dedicated_account: string;
+  free_bytes: number | null;
+  total_bytes: number | null;
+  category_counts: Record<string, number>;
+  detail: string;
+}
+
+export interface NasSyncResult {
+  synced_files: number;
+  verified_bundles: number;
+  destination_dir: string;
+  last_synced_utc: string;
+}
+
+export interface GatewayStatusResponse {
+  offline_mode: boolean;
+  allow_outbound_integrations: boolean;
+  allowed_external_hosts: string[];
+  local_ai: {
+    available: boolean;
+    provider: string;
+    model_name: string;
+    model_installed: boolean;
+    detail: string;
+    apple_silicon_gpu?: boolean;
+    acceleration_detail?: string;
+  };
+  home_assistant: {
+    configured: boolean;
+    connected: boolean;
+    mode: string;
+    detail: string;
+  };
+  gmail_status: GmailConnectionStatus;
+  nas_status?: NasStatusResponse["status"];
+  architecture_status: string;
 }
