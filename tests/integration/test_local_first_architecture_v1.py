@@ -794,59 +794,74 @@ def test_vercel_cors_preflight_cross_origin_cookie_and_csrf_flow(tmp_path: Path)
     with pytest.raises(ValidationError, match="must use https://"):
         SecuritySettings(cors_allowed_origins=("http://homeguard-roan.vercel.app",))
 
+    vercel_origin = "https://homeguard-roan.vercel.app"
+    preview_origin = "https://homeguard-pl05g8l5p-kusoumya2006-netizens-projects.vercel.app"
     settings = _build_settings(tmp_path)
     sec = settings.security.model_copy(
-        update={"cors_allowed_origins": ("https://homeguard-roan.vercel.app",)}
+        update={"cors_allowed_origins": (vercel_origin, preview_origin)}
     )
     cors_app = create_app(settings.model_copy(update={"security": sec}))
 
-    vercel_origin = "https://homeguard-roan.vercel.app"
     with TestClient(cors_app, base_url="https://hub.example.ts.net") as client:
-        # 1. Preflight allowed for trusted Vercel origin (incl. Private Network Access), denied evil
-        preflight = client.options(
-            "/api/v1/auth/login",
-            headers={
-                "Origin": vercel_origin,
-                "Access-Control-Request-Method": "POST",
-                "Access-Control-Request-Headers": "Content-Type,X-CSRF-Token",
-                "Access-Control-Request-Private-Network": "true",
-            },
-        )
-        assert preflight.status_code == 200
-        assert preflight.headers.get("access-control-allow-origin") == vercel_origin
-        assert preflight.headers.get("access-control-allow-credentials") == "true"
-        assert preflight.headers.get("access-control-allow-private-network") == "true"
-
-        for route_path, method in (
-            ("/readyz", "GET"),
-            ("/api/v1/auth/me", "GET"),
-            ("/api/v1/companion/briefing", "GET"),
-            ("/dev/simulator/session/status", "GET"),
-        ):
-            devtools_preflight = client.options(
-                route_path,
+        # 1. Preflight allowed for production and exact preview origins, denied untrusted
+        for allowed_origin in (vercel_origin, preview_origin):
+            preflight = client.options(
+                "/api/v1/auth/login",
                 headers={
-                    "Origin": vercel_origin,
-                    "Access-Control-Request-Method": method,
-                    "Access-Control-Request-Headers": "Cache-Control,Pragma,Last-Event-ID",
+                    "Origin": allowed_origin,
+                    "Access-Control-Request-Method": "POST",
+                    "Access-Control-Request-Headers": "Content-Type,X-CSRF-Token",
                     "Access-Control-Request-Private-Network": "true",
                 },
             )
-            assert devtools_preflight.status_code == 200, route_path
-            assert devtools_preflight.headers.get("access-control-allow-origin") == vercel_origin
-            assert devtools_preflight.headers.get("access-control-allow-credentials") == "true"
-            assert devtools_preflight.headers.get("access-control-allow-private-network") == "true"
+            assert preflight.status_code == 200, allowed_origin
+            assert preflight.headers.get("access-control-allow-origin") == allowed_origin
+            assert preflight.headers.get("access-control-allow-credentials") == "true"
+            assert preflight.headers.get("access-control-allow-private-network") == "true"
 
-        evil_preflight = client.options(
-            "/api/v1/auth/login",
-            headers={
-                "Origin": "https://untrusted.example.com",
-                "Access-Control-Request-Method": "POST",
-                "Access-Control-Request-Private-Network": "true",
-            },
-        )
-        assert evil_preflight.status_code == 400
-        assert "access-control-allow-origin" not in evil_preflight.headers
+            for route_path, method in (
+                ("/readyz", "GET"),
+                ("/api/v1/auth/me", "GET"),
+                ("/api/v1/companion/briefing", "GET"),
+                ("/dev/simulator/session/status", "GET"),
+            ):
+                devtools_preflight = client.options(
+                    route_path,
+                    headers={
+                        "Origin": allowed_origin,
+                        "Access-Control-Request-Method": method,
+                        "Access-Control-Request-Headers": "Cache-Control,Pragma,Last-Event-ID",
+                        "Access-Control-Request-Private-Network": "true",
+                    },
+                )
+                assert devtools_preflight.status_code == 200, (allowed_origin, route_path)
+                assert (
+                    devtools_preflight.headers.get("access-control-allow-origin") == allowed_origin
+                )
+                assert devtools_preflight.headers.get("access-control-allow-credentials") == "true"
+                assert (
+                    devtools_preflight.headers.get("access-control-allow-private-network") == "true"
+                )
+
+            unauth_me = client.get("/api/v1/auth/me", headers={"Origin": allowed_origin})
+            assert unauth_me.status_code == 401
+            assert unauth_me.headers.get("access-control-allow-origin") == allowed_origin
+            assert unauth_me.headers.get("access-control-allow-credentials") == "true"
+
+        for disallowed_origin in (
+            "https://untrusted.example.com",
+            "https://homeguard-other-preview.vercel.app",
+        ):
+            evil_preflight = client.options(
+                "/api/v1/auth/me",
+                headers={
+                    "Origin": disallowed_origin,
+                    "Access-Control-Request-Method": "GET",
+                    "Access-Control-Request-Private-Network": "true",
+                },
+            )
+            assert evil_preflight.status_code == 400
+            assert "access-control-allow-origin" not in evil_preflight.headers
 
         # 2. Invalid credentials rejected with 401 + CORS header preserved
         bad_login = client.post(

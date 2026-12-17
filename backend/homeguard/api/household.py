@@ -7,12 +7,12 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import Any, Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, status
 from pydantic import BaseModel, ConfigDict, Field
 
 from homeguard.adapters.home_assistant import HomeAssistantAdapter, HomeAssistantControlError
 from homeguard.companion import CompanionService, HorizonSelector
-from homeguard.domain.enums import Role
+from homeguard.domain.enums import Role, VerificationStatus
 from homeguard.gateway import EgressBlockedError, IntegrationGateway
 from homeguard.persistence.errors import PersistenceError
 from homeguard.persistence.household_repository import (
@@ -149,10 +149,17 @@ class CreateChoreRequest(BaseModel):
     assigned_member_name: str = Field(min_length=1, max_length=80)
     assigned_member_id: str | None = Field(default=None, max_length=64)
     recurrence: ChoreRecurrence = "ONCE"
-    weekday: str = Field(default="UNSCHEDULED", max_length=16)
+    weekday: str = Field(default="UNSCHEDULED", max_length=64)
     age_appropriate_note: str | None = Field(default=None, max_length=160)
     due_date_local: str | None = Field(default=None, max_length=16)
     max_reminders: int = Field(default=3, ge=1, le=3)
+    recurrence_days: str | None = Field(default=None, max_length=64)
+    interval_days: int = Field(default=1, ge=1, le=365)
+
+
+class CompleteChoreRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    verification_status: VerificationStatus = VerificationStatus.PARENT_VERIFIED
 
 
 class UpsertResourceRequest(BaseModel):
@@ -233,6 +240,7 @@ async def get_household_overview(
                     asdict(d) for d in repo.list_important_dates(caller_role=session.role)
                 ],
                 "chores": [asdict(c) for c in repo.list_chores()],
+                "chore_history": [asdict(h) for h in repo.list_chore_history(limit=100)],
                 "resources": [asdict(r) for r in repo.list_resources()],
                 "memories": [asdict(m) for m in repo.list_memories(caller_role=session.role)],
                 "maintenance": [asdict(m) for m in repo.list_maintenance_reminders()],
@@ -253,15 +261,21 @@ async def update_household_profile(
     session: AuthSession = Depends(_require_admin_basic),  # noqa: B008
 ) -> dict[str, Any]:
     repo = _get_household_repo(request)
-    rec = await asyncio.to_thread(
-        repo.upsert_household,
-        name=payload.name,
-        locale=payload.locale,
-        timezone_name=payload.timezone_name,
-        actor_id=session.account_id,
-        actor_role=session.role,
-        source_ip=_client_ip(request),
-    )
+    try:
+        rec = await asyncio.to_thread(
+            repo.upsert_household,
+            name=payload.name,
+            locale=payload.locale,
+            timezone_name=payload.timezone_name,
+            actor_id=session.account_id,
+            actor_role=session.role,
+            source_ip=_client_ip(request),
+        )
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=str(exc),
+        ) from exc
     return asdict(rec)
 
 
@@ -361,23 +375,43 @@ async def create_chore(
         age_appropriate_note=payload.age_appropriate_note,
         due_date_local=payload.due_date_local,
         max_reminders=payload.max_reminders,
+        recurrence_days=payload.recurrence_days,
+        interval_days=payload.interval_days,
     )
     return asdict(rec)
+
+
+@router.get("/household/chores/history")
+async def list_chore_history(
+    request: Request,
+    _session: AuthSession = Depends(require_authenticated_session),  # noqa: B008
+    limit: int = Query(default=100, ge=1, le=500),
+) -> list[dict[str, Any]]:
+    repo = _get_household_repo(request)
+    items = await asyncio.to_thread(repo.list_chore_history, limit=limit)
+    return [asdict(item) for item in items]
 
 
 @router.post("/household/chores/{chore_id}/complete")
 async def complete_chore(
     chore_id: str,
     request: Request,
+    payload: CompleteChoreRequest | None = Body(default=None),  # noqa: B008
     session: AuthSession = Depends(require_authenticated_session),  # noqa: B008
     _: None = Depends(require_csrf),
 ) -> dict[str, Any]:
     repo = _get_household_repo(request)
+    verif = (
+        payload.verification_status
+        if payload is not None
+        else VerificationStatus.PARENT_VERIFIED
+    )
     try:
         rec = await asyncio.to_thread(
             repo.complete_chore,
             chore_id=chore_id,
             completed_by=session.username,
+            verification_status=verif,
         )
     except PersistenceError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc

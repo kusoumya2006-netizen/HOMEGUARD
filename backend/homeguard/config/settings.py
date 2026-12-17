@@ -522,13 +522,15 @@ class SecuritySettings(BaseModel):
             host = (parsed.hostname or "").lower()
             if parsed.scheme not in {"http", "https"} or not host:
                 raise ValueError(f"Invalid CORS origin '{origin}': expected http(s)://host.")
+            if parsed.username or parsed.password:
+                raise ValueError(f"CORS origin '{origin}' must not include credentials.")
             if parsed.path not in {"", "/"} or parsed.query or parsed.fragment:
                 raise ValueError(f"CORS origin '{origin}' must not include a path or query.")
             if parsed.scheme == "http" and host not in {"127.0.0.1", "localhost", "::1"}:
                 raise ValueError(
                     f"Non-loopback CORS origin '{origin}' must use https://."
                 )
-            cleaned.append(f"{parsed.scheme}://{parsed.netloc}")
+            cleaned.append(f"{parsed.scheme.lower()}://{parsed.netloc.lower()}")
         return tuple(dict.fromkeys(cleaned))
 
     @model_validator(mode="after")

@@ -49,6 +49,12 @@ logs/
 tmp/
 *.tmp
 *.log
+*.mp4
+*.mov
+*.webm
+*.mkv
+demo-output/
+HOMEGUARD-DEMO/
 local_dev_data/
 .build/
 .swiftpm/

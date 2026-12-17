@@ -2,6 +2,7 @@ import type {
   AccountSummary,
   ActiveParentSnapshot,
   AuditLogSummary,
+  ChoreRecurrencePattern,
   CompanionChatResponse,
   DashboardSnapshot,
   DoorStateResponse,
@@ -983,9 +984,11 @@ export class HomeguardParentApiClient {
   async createChore(payload: {
     title: string;
     assigned_member_name: string;
-    recurrence: RecurrencePattern;
+    recurrence: ChoreRecurrencePattern;
     weekday?: string;
     age_appropriate_note?: string | null;
+    recurrence_days?: string | null;
+    interval_days?: number;
   }): Promise<unknown> {
     return this.requestJson(
       "/api/v1/household/chores",

@@ -2789,3 +2789,83 @@ test("Vercel configurable backend origin resolution and cross-origin login clien
   assert.equal(rewritePattern.test("/healthz"), false);
   assert.equal(rewritePattern.test("/assets/index.js"), false);
 });
+
+test("RoutineView renders daily chore occurrence dates, CUSTOM recurrence, and verification provenance", () => {
+  const html = renderToStaticMarkup(
+    createElement(RoutineView, {
+      role: "ADMIN_PARENT",
+      snapshot: null,
+      routines: [
+        {
+          id: "routine-demo-arrival",
+          child_id: "child-1",
+          name: "After-School Routine",
+          weekday_mask: 127,
+          window_start_local: "15:00",
+          window_end_local: "18:30",
+          cutoff_local: "20:00",
+          active: true,
+          steps: [],
+        },
+      ],
+      busy: false,
+      onPauseSession: () => {},
+      onResumeSession: () => {},
+      onOverrideStep: () => {},
+      onSaveStep: async () => true,
+      onDeleteStep: async () => {},
+      onReorderSteps: async () => {},
+      onCreateRoutine: async () => true,
+      onToggleRoutineArchive: async () => {},
+      onDeleteRoutine: async () => {},
+      chores: [
+        {
+          id: "chore-today-1",
+          household_id: "household-primary",
+          title: "Unpack lunchbox",
+          assigned_member_id: null,
+          assigned_member_name: "Alex",
+          recurrence: "DAILY",
+          weekday: "UNSCHEDULED",
+          age_appropriate_note: null,
+          due_date_local: null,
+          status: "PENDING",
+          reminder_count: 0,
+          max_reminders: 3,
+          completed_at_utc: null,
+          completed_by: null,
+          created_at_utc: "2026-12-17T01:00:00Z",
+          occurrence_date_local: "2026-12-17",
+          verification_status: "UNVERIFIED",
+          scheduled_today: true,
+        },
+        {
+          id: "chore-done-1",
+          household_id: "household-primary",
+          title: "Feed cat",
+          assigned_member_id: null,
+          assigned_member_name: "Alex",
+          recurrence: "CUSTOM",
+          weekday: "UNSCHEDULED",
+          age_appropriate_note: null,
+          due_date_local: null,
+          status: "COMPLETED",
+          reminder_count: 0,
+          max_reminders: 3,
+          completed_at_utc: "2026-12-17T02:00:00Z",
+          completed_by: "parent",
+          created_at_utc: "2026-12-17T01:00:00Z",
+          occurrence_date_local: "2026-12-17",
+          verification_status: "PARENT_VERIFIED",
+          scheduled_today: true,
+        },
+      ],
+      onCreateChore: async () => true,
+      onCompleteChore: () => {},
+    }),
+  );
+
+  assert.match(html, /2026-12-17/);
+  assert.match(html, /Completed \(PARENT_VERIFIED\) by parent/);
+  assert.match(html, /<option value="CUSTOM">Custom schedule<\/option>/);
+});

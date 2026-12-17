@@ -201,7 +201,9 @@ class ArrivalController:
             self._runner.seed_default_routine()
             if self._safety_coordinator is not None:
                 self._safety_coordinator.rehydrate_from_persistence()
-            active = self._repository.get_active_session()
+            now_utc = self._utc_now_fn()
+            self._repository.expire_prior_day_sessions(now_utc=now_utc)
+            active = self._repository.get_active_session(now_utc=now_utc)
             if active is not None:
                 self._ram_session_id = active.id
                 if (
@@ -318,7 +320,7 @@ class ArrivalController:
             ):
                 return
             try:
-                active = self._repository.get_active_session()
+                active = self._repository.get_active_session(now_utc=self._utc_now_fn())
             except PersistenceError as exc:
                 self._enter_degraded_recovery_mode(exc)
                 raise
@@ -392,12 +394,17 @@ class ArrivalController:
             session_id = f"sess-{uuid4()}"
             try:
                 self._runner.seed_default_routine()
+                now_utc = self._utc_now_fn()
+                selected_routine_id = self._repository.select_routine_for_date(
+                    default_routine_id=self._default_routine_id,
+                    now_utc=now_utc,
+                )
                 result = self._repository.create_arrival_session(
                     session_id=session_id,
                     child_id=self._default_child_id,
-                    routine_id=self._default_routine_id,
+                    routine_id=selected_routine_id,
                     door_event=event,
-                    started_at_utc=self._utc_now_fn(),
+                    started_at_utc=now_utc,
                 )
             except PersistenceError as exc:
                 self._enter_degraded_recovery_mode(exc)
@@ -703,7 +710,7 @@ class ArrivalController:
         if session_id is not None:
             return session_id
         try:
-            active = self._repository.get_active_session()
+            active = self._repository.get_active_session(now_utc=self._utc_now_fn())
         except PersistenceError as exc:
             self._enter_degraded_recovery_mode(exc)
             raise
@@ -712,14 +719,39 @@ class ArrivalController:
         return active.id
 
     async def _read_status_unlocked(self, *, session_id: str | None = None) -> SessionStatusView:
+        now_utc = self._utc_now_fn()
         session: SessionRecord | None
         if session_id is not None:
             session = self._repository.get_session(session_id)
         else:
-            session = self._repository.get_active_session() or self._repository.get_latest_session()
+            active_session = self._repository.get_active_session(now_utc=now_utc)
+            if active_session is None:
+                # Clear stale RAM session mirror if midnight rollover retired yesterday's session.
+                emergency_locked = (
+                    self._safety_coordinator is not None
+                    and self._safety_coordinator.is_emergency_active
+                )
+                if self._ram_session_id is not None and not emergency_locked:
+                    self._ram_session_id = None
+                    self._ram_fsm_state = FsmState.IDLE
+                    self._sync_door_active_session(
+                        (
+                            self._door_adapter.default_door_id
+                            if isinstance(self._door_adapter, SimulatorAdapter)
+                            else "front_door"
+                        ),
+                        False,
+                    )
+            session = active_session or self._repository.get_latest_session_for_date(
+                now_utc=now_utc
+            )
 
         if session is None:
-            default_steps = tuple(self._repository.get_routine_steps(self._default_routine_id))
+            today_routine_id = self._repository.select_routine_for_date(
+                default_routine_id=self._default_routine_id,
+                now_utc=now_utc,
+            )
+            default_steps = tuple(self._repository.get_routine_steps(today_routine_id))
             return SessionStatusView(
                 fsm_state=FsmState.IDLE,
                 arrival_status=None,

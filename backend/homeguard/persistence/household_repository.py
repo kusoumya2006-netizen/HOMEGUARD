@@ -3,14 +3,20 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from contextlib import suppress
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any, Literal
 from uuid import uuid4
 
-from homeguard.domain.enums import Role
+from homeguard.domain.enums import Role, VerificationStatus
+from homeguard.domain.schedule import (
+    chore_matches_date,
+    to_household_local_date,
+    validate_household_timezone,
+)
 from homeguard.persistence.connection import (
     PrimaryWriterCoordinator,
     SqlCipherConnection,
@@ -24,7 +30,7 @@ MemberRole = Literal["ADMIN_PARENT", "ADULT", "CAREGIVER", "CHILD", "GRANDPARENT
 VisibilityScope = Literal["HOUSEHOLD_SHARED", "PARENT_PRIVATE"]
 AnnouncementAudience = Literal["ALL_MEMBERS", "ADULTS_ONLY", "CHILDREN"]
 ImportantDateCategory = Literal["BIRTHDAY", "SCHOOL_HOLIDAY", "APPOINTMENT", "FAMILY_EVENT"]
-ChoreRecurrence = Literal["ONCE", "DAILY", "WEEKDAYS", "WEEKLY"]
+ChoreRecurrence = Literal["ONCE", "DAILY", "WEEKDAYS", "WEEKLY", "CUSTOM"]
 ChoreStatus = Literal["PENDING", "COMPLETED"]
 ResourceCategory = Literal["GROCERY", "PANTRY", "ESSENTIAL"]
 MemoryCategory = Literal[
@@ -114,6 +120,28 @@ class HouseholdChoreRecord:
     completed_at_utc: str | None
     completed_by: str | None
     created_at_utc: str
+    occurrence_id: str | None = None
+    occurrence_date_local: str | None = None
+    verification_status: VerificationStatus | None = None
+    scheduled_today: bool = True
+    recurrence_days: str | None = None
+    interval_days: int = 1
+
+
+@dataclass(frozen=True, slots=True)
+class ChoreOccurrenceRecord:
+    id: str
+    chore_id: str
+    household_id: str
+    title: str
+    assigned_member_name: str
+    recurrence: ChoreRecurrence
+    occurrence_date_local: str
+    status: ChoreStatus
+    verification_status: VerificationStatus | None
+    completed_at_utc: str | None
+    completed_by: str | None
+    created_at_utc: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -167,10 +195,12 @@ class HouseholdRepository:
         db_path: Path,
         key_provider: KeyProvider,
         writer_coordinator: PrimaryWriterCoordinator,
+        utc_now_fn: Callable[[], datetime] = lambda: datetime.now(tz=UTC),
     ) -> None:
         self._db_path = db_path
         self._key_provider = key_provider
         self._writer_coordinator = writer_coordinator
+        self._utc_now_fn = utc_now_fn
 
     def _open_conn(self, *, readonly: bool = False) -> SqlCipherConnection:
         return open_encrypted_connection(
@@ -260,7 +290,8 @@ class HouseholdRepository:
         actor_role: Role,
         source_ip: str = "127.0.0.1",
     ) -> HouseholdRecord:
-        now_iso = _utc_iso()
+        now_iso = _utc_iso(self._utc_now_fn())
+        canonical_tz = validate_household_timezone(timezone_name)
         idem_key = build_transition_idempotency_key(
             DEFAULT_HOUSEHOLD_ID,
             DEFAULT_HOUSEHOLD_ID,
@@ -286,7 +317,7 @@ class HouseholdRepository:
                         DEFAULT_HOUSEHOLD_ID,
                         name.strip(),
                         locale.strip(),
-                        timezone_name.strip(),
+                        canonical_tz,
                         now_iso,
                         now_iso,
                     ),
@@ -393,7 +424,7 @@ class HouseholdRepository:
         source_ip: str = "127.0.0.1",
     ) -> FamilyMemberRecord:
         member_id = f"member-{uuid4().hex[:10]}"
-        now_iso = _utc_iso()
+        now_iso = _utc_iso(self._utc_now_fn())
         idem_key = build_transition_idempotency_key(
             DEFAULT_HOUSEHOLD_ID, member_id, "FAMILY_MEMBER_ADDED", f"{now_iso}:{uuid4().hex}"
         )
@@ -472,7 +503,7 @@ class HouseholdRepository:
         actor_role: Role,
         source_ip: str = "127.0.0.1",
     ) -> None:
-        now_iso = _utc_iso()
+        now_iso = _utc_iso(self._utc_now_fn())
         idem_key = build_transition_idempotency_key(
             DEFAULT_HOUSEHOLD_ID, member_id, "FAMILY_MEMBER_DEACTIVATED", f"{now_iso}:{uuid4().hex}"
         )
@@ -693,40 +724,319 @@ class HouseholdRepository:
             created_at_utc=now_iso,
         )
 
-    def list_chores(self) -> list[HouseholdChoreRecord]:
+    def _get_household_timezone_conn(self, conn: SqlCipherConnection) -> str:
+        row = conn.execute(
+            "SELECT timezone_name FROM HOUSEHOLDS WHERE id = ? LIMIT 1;",
+            (DEFAULT_HOUSEHOLD_ID,),
+        ).fetchone()
+        return str(row[0]) if row is not None and row[0] else "Local"
+
+    def _ensure_chore_occurrences_conn(
+        self,
+        conn: SqlCipherConnection,
+        *,
+        target_date: date,
+        tz_name: str,
+        now_iso: str,
+    ) -> None:
+        target_str = target_date.isoformat()
+        chore_rows = conn.execute(
+            """
+            SELECT id, recurrence, weekday, due_date_local, status,
+                   completed_at_utc, completed_by, created_at_utc,
+                   recurrence_days, interval_days
+            FROM HOUSEHOLD_CHORES
+            WHERE household_id = ?;
+            """,
+            (DEFAULT_HOUSEHOLD_ID,),
+        ).fetchall()
+        for row in chore_rows:
+            c_id = str(row[0])
+            rec = str(row[1])
+            wk = str(row[2])
+            due_local = str(row[3]) if row[3] is not None else None
+            created_iso = str(row[7])
+            rec_days = str(row[8]) if row[8] is not None else None
+            interval_days = int(row[9]) if row[9] is not None else 1
+            created_d = to_household_local_date(created_iso, tz_name)
+
+            if rec == "ONCE":
+                existing_once = conn.execute(
+                    "SELECT 1 FROM CHORE_OCCURRENCES WHERE chore_id = ? LIMIT 1;",
+                    (c_id,),
+                ).fetchone()
+                if existing_once is None:
+                    occ_date = due_local or created_d.isoformat()
+                    conn.execute(
+                        """
+                        INSERT OR IGNORE INTO CHORE_OCCURRENCES (
+                            id, chore_id, household_id, occurrence_date_local, status,
+                            verification_status, reminder_count, created_at_utc
+                        ) VALUES (?, ?, ?, ?, 'PENDING', 'UNVERIFIED', 0, ?);
+                        """,
+                        (f"occ-{c_id}-{occ_date}", c_id, DEFAULT_HOUSEHOLD_ID, occ_date, now_iso),
+                    )
+                continue
+
+            if chore_matches_date(
+                recurrence=rec,
+                weekday_spec=wk,
+                target_date=target_date,
+                created_date=created_d,
+                due_date_local=due_local,
+                interval_days=interval_days,
+                recurrence_days=rec_days,
+            ):
+                conn.execute(
+                    """
+                    INSERT OR IGNORE INTO CHORE_OCCURRENCES (
+                        id, chore_id, household_id, occurrence_date_local, status,
+                        verification_status, reminder_count, created_at_utc
+                    ) VALUES (?, ?, ?, ?, 'PENDING', 'UNVERIFIED', 0, ?);
+                    """,
+                    (
+                        f"occ-{c_id}-{target_str}",
+                        c_id,
+                        DEFAULT_HOUSEHOLD_ID,
+                        target_str,
+                        now_iso,
+                    ),
+                )
+
+    def ensure_chore_occurrences_for_date(
+        self,
+        *,
+        target_date_local: date | None = None,
+    ) -> date:
+        """Ensure today's scheduled occurrences exist idempotently in CHORE_OCCURRENCES."""
+        now_utc = self._utc_now_fn()
+        now_iso = _utc_iso(now_utc)
+        with self._writer_coordinator.acquire():
+            conn = self._open_conn(readonly=False)
+            try:
+                conn.execute("BEGIN IMMEDIATE;")
+                tz_name = self._get_household_timezone_conn(conn)
+                target_date = target_date_local or to_household_local_date(now_utc, tz_name)
+                self._ensure_chore_occurrences_conn(
+                    conn,
+                    target_date=target_date,
+                    tz_name=tz_name,
+                    now_iso=now_iso,
+                )
+                conn.commit()
+                return target_date
+            except Exception:
+                with suppress(Exception):
+                    if conn.in_transaction:
+                        conn.rollback()
+                raise
+            finally:
+                conn.close()
+
+    def list_chores(
+        self,
+        *,
+        target_date_local: date | None = None,
+    ) -> list[HouseholdChoreRecord]:
+        now_utc = self._utc_now_fn()
+        # First inspect in read-only mode whether today's occurrences already exist.
+        conn = self._open_conn(readonly=True)
+        needs_generation = False
+        try:
+            tz_name = self._get_household_timezone_conn(conn)
+            target_date = target_date_local or to_household_local_date(now_utc, tz_name)
+            target_str = target_date.isoformat()
+            chore_rows = conn.execute(
+                """
+                SELECT id, recurrence, weekday, due_date_local, created_at_utc,
+                       recurrence_days, interval_days
+                FROM HOUSEHOLD_CHORES
+                WHERE household_id = ?;
+                """,
+                (DEFAULT_HOUSEHOLD_ID,),
+            ).fetchall()
+            if chore_rows:
+                occ_rows = conn.execute(
+                    """
+                    SELECT chore_id, occurrence_date_local
+                    FROM CHORE_OCCURRENCES
+                    WHERE household_id = ?;
+                    """,
+                    (DEFAULT_HOUSEHOLD_ID,),
+                ).fetchall()
+                existing_pairs = {(str(r[0]), str(r[1])) for r in occ_rows}
+                existing_once_ids = {str(r[0]) for r in occ_rows}
+                for row in chore_rows:
+                    c_id = str(row[0])
+                    rec = str(row[1])
+                    if rec == "ONCE":
+                        if c_id not in existing_once_ids:
+                            needs_generation = True
+                            break
+                        continue
+                    created_d = to_household_local_date(str(row[4]), tz_name)
+                    if chore_matches_date(
+                        recurrence=rec,
+                        weekday_spec=str(row[2]),
+                        target_date=target_date,
+                        created_date=created_d,
+                        due_date_local=str(row[3]) if row[3] is not None else None,
+                        interval_days=int(row[6]) if row[6] is not None else 1,
+                        recurrence_days=str(row[5]) if row[5] is not None else None,
+                    ) and (c_id, target_str) not in existing_pairs:
+                        needs_generation = True
+                        break
+        finally:
+            conn.close()
+
+        if needs_generation:
+            target_date = self.ensure_chore_occurrences_for_date(target_date_local=target_date)
+            target_str = target_date.isoformat()
+
         conn = self._open_conn(readonly=True)
         try:
+            tz_name = self._get_household_timezone_conn(conn)
+            target_date = target_date_local or to_household_local_date(now_utc, tz_name)
+            target_str = target_date.isoformat()
             rows = conn.execute(
                 """
                 SELECT id, household_id, title, assigned_member_id, assigned_member_name,
                        recurrence, weekday, age_appropriate_note, due_date_local,
-                       status, reminder_count, max_reminders, completed_at_utc,
-                       completed_by, created_at_utc
+                       max_reminders, created_at_utc, recurrence_days, interval_days
                 FROM HOUSEHOLD_CHORES
                 WHERE household_id = ?
-                ORDER BY CASE WHEN status = 'PENDING' THEN 0 ELSE 1 END, created_at_utc DESC;
+                ORDER BY created_at_utc DESC;
                 """,
                 (DEFAULT_HOUSEHOLD_ID,),
+            ).fetchall()
+            occ_by_key: dict[tuple[str, str], tuple[Any, ...]] = {}
+            once_occ_by_chore: dict[str, tuple[Any, ...]] = {}
+            for occ in conn.execute(
+                """
+                SELECT id, chore_id, occurrence_date_local, status, verification_status,
+                       reminder_count, completed_at_utc, completed_by
+                FROM CHORE_OCCURRENCES
+                WHERE household_id = ?
+                ORDER BY occurrence_date_local DESC, created_at_utc DESC;
+                """,
+                (DEFAULT_HOUSEHOLD_ID,),
+            ).fetchall():
+                c_id = str(occ[1])
+                d_str = str(occ[2])
+                occ_by_key[(c_id, d_str)] = occ
+                once_occ_by_chore.setdefault(c_id, occ)
+        finally:
+            conn.close()
+
+        results: list[HouseholdChoreRecord] = []
+        for r in rows:
+            c_id = str(r[0])
+            rec = str(r[5])
+            wk = str(r[6])
+            due_local = str(r[8]) if r[8] is not None else None
+            created_iso = str(r[10])
+            rec_days = str(r[11]) if r[11] is not None else None
+            interval_days = int(r[12]) if r[12] is not None else 1
+            created_d = to_household_local_date(created_iso, tz_name)
+            scheduled_today = chore_matches_date(
+                recurrence=rec,
+                weekday_spec=wk,
+                target_date=target_date,
+                created_date=created_d,
+                due_date_local=due_local,
+                interval_days=interval_days,
+                recurrence_days=rec_days,
+            )
+            occ_row = (
+                once_occ_by_chore.get(c_id)
+                if rec == "ONCE"
+                else occ_by_key.get((c_id, target_str))
+            )
+            occ_date: str | None
+            if occ_row is not None:
+                occ_id = str(occ_row[0])
+                occ_date = str(occ_row[2])
+                occ_status: ChoreStatus = occ_row[3]
+                occ_verif = VerificationStatus(str(occ_row[4])) if occ_row[4] is not None else None
+                occ_rem = int(occ_row[5])
+                occ_done_at = str(occ_row[6]) if occ_row[6] is not None else None
+                occ_done_by = str(occ_row[7]) if occ_row[7] is not None else None
+            else:
+                occ_id = None
+                occ_date = target_str if scheduled_today else None
+                occ_status = "PENDING"
+                occ_verif = None
+                occ_rem = 0
+                occ_done_at = None
+                occ_done_by = None
+
+            results.append(
+                HouseholdChoreRecord(
+                    id=c_id,
+                    household_id=str(r[1]),
+                    title=str(r[2]),
+                    assigned_member_id=str(r[3]) if r[3] is not None else None,
+                    assigned_member_name=str(r[4]),
+                    recurrence=rec,  # type: ignore[arg-type]
+                    weekday=wk,
+                    age_appropriate_note=str(r[7]) if r[7] is not None else None,
+                    due_date_local=due_local,
+                    status=occ_status,
+                    reminder_count=occ_rem,
+                    max_reminders=int(r[9]),
+                    completed_at_utc=occ_done_at,
+                    completed_by=occ_done_by,
+                    created_at_utc=created_iso,
+                    occurrence_id=occ_id,
+                    occurrence_date_local=occ_date,
+                    verification_status=occ_verif,
+                    scheduled_today=scheduled_today,
+                    recurrence_days=rec_days,
+                    interval_days=interval_days,
+                )
+            )
+        results.sort(
+            key=lambda item: (
+                0 if item.status == "PENDING" else 1,
+                0 if item.scheduled_today else 1,
+            )
+        )
+        return results
+
+    def list_chore_history(self, *, limit: int = 100) -> list[ChoreOccurrenceRecord]:
+        """Return historical per-day chore occurrences preserving past verification records."""
+        conn = self._open_conn(readonly=True)
+        try:
+            rows = conn.execute(
+                """
+                SELECT o.id, o.chore_id, o.household_id, c.title, c.assigned_member_name,
+                       c.recurrence, o.occurrence_date_local, o.status, o.verification_status,
+                       o.completed_at_utc, o.completed_by, o.created_at_utc
+                FROM CHORE_OCCURRENCES AS o
+                JOIN HOUSEHOLD_CHORES AS c ON c.id = o.chore_id
+                WHERE o.household_id = ?
+                ORDER BY o.occurrence_date_local DESC,
+                         COALESCE(o.completed_at_utc, o.created_at_utc) DESC
+                LIMIT ?;
+                """,
+                (DEFAULT_HOUSEHOLD_ID, max(1, min(limit, 500))),
             ).fetchall()
         finally:
             conn.close()
         return [
-            HouseholdChoreRecord(
+            ChoreOccurrenceRecord(
                 id=str(r[0]),
-                household_id=str(r[1]),
-                title=str(r[2]),
-                assigned_member_id=str(r[3]) if r[3] is not None else None,
+                chore_id=str(r[1]),
+                household_id=str(r[2]),
+                title=str(r[3]),
                 assigned_member_name=str(r[4]),
                 recurrence=r[5],
-                weekday=str(r[6]),
-                age_appropriate_note=str(r[7]) if r[7] is not None else None,
-                due_date_local=str(r[8]) if r[8] is not None else None,
-                status=r[9],
-                reminder_count=int(r[10]),
-                max_reminders=int(r[11]),
-                completed_at_utc=str(r[12]) if r[12] is not None else None,
-                completed_by=str(r[13]) if r[13] is not None else None,
-                created_at_utc=str(r[14]),
+                occurrence_date_local=str(r[6]),
+                status=r[7],
+                verification_status=VerificationStatus(str(r[8])) if r[8] is not None else None,
+                completed_at_utc=str(r[9]) if r[9] is not None else None,
+                completed_by=str(r[10]) if r[10] is not None else None,
+                created_at_utc=str(r[11]),
             )
             for r in rows
         ]
@@ -742,21 +1052,30 @@ class HouseholdRepository:
         age_appropriate_note: str | None = None,
         due_date_local: str | None = None,
         max_reminders: int = 3,
+        recurrence_days: str | None = None,
+        interval_days: int = 1,
     ) -> HouseholdChoreRecord:
         chore_id = f"chore-{uuid4().hex[:10]}"
-        now_iso = _utc_iso()
+        now_utc = self._utc_now_fn()
+        now_iso = _utc_iso(now_utc)
         bounded_reminders = max(1, min(int(max_reminders), 3))
+        bounded_interval = max(1, int(interval_days))
+        cleaned_days = recurrence_days.strip().upper() if recurrence_days else None
+        cleaned_due = due_date_local.strip() if due_date_local else None
         with self._writer_coordinator.acquire():
             conn = self._open_conn(readonly=False)
             try:
                 conn.execute("BEGIN IMMEDIATE;")
+                tz_name = self._get_household_timezone_conn(conn)
+                today_date = to_household_local_date(now_utc, tz_name)
                 conn.execute(
                     """
                     INSERT INTO HOUSEHOLD_CHORES (
                         id, household_id, title, assigned_member_id, assigned_member_name,
                         recurrence, weekday, age_appropriate_note, due_date_local,
-                        status, reminder_count, max_reminders, created_at_utc
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDING', 0, ?, ?);
+                        status, reminder_count, max_reminders, created_at_utc,
+                        recurrence_days, interval_days
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDING', 0, ?, ?, ?, ?);
                     """,
                     (
                         chore_id,
@@ -767,11 +1086,40 @@ class HouseholdRepository:
                         recurrence,
                         weekday.upper(),
                         age_appropriate_note.strip() if age_appropriate_note else None,
-                        due_date_local.strip() if due_date_local else None,
+                        cleaned_due,
                         bounded_reminders,
                         now_iso,
+                        cleaned_days,
+                        bounded_interval,
                     ),
                 )
+                scheduled_today = chore_matches_date(
+                    recurrence=recurrence,
+                    weekday_spec=weekday.upper(),
+                    target_date=today_date,
+                    created_date=today_date,
+                    due_date_local=cleaned_due,
+                    interval_days=bounded_interval,
+                    recurrence_days=cleaned_days,
+                )
+                occ_id: str | None = None
+                occ_date_str: str | None = None
+                if scheduled_today or recurrence == "ONCE":
+                    occ_date_str = (
+                        cleaned_due
+                        if recurrence == "ONCE" and cleaned_due
+                        else today_date.isoformat()
+                    )
+                    occ_id = f"occ-{chore_id}-{occ_date_str}"
+                    conn.execute(
+                        """
+                        INSERT OR IGNORE INTO CHORE_OCCURRENCES (
+                            id, chore_id, household_id, occurrence_date_local, status,
+                            verification_status, reminder_count, created_at_utc
+                        ) VALUES (?, ?, ?, ?, 'PENDING', 'UNVERIFIED', 0, ?);
+                        """,
+                        (occ_id, chore_id, DEFAULT_HOUSEHOLD_ID, occ_date_str, now_iso),
+                    )
                 conn.commit()
             except Exception:
                 with suppress(Exception):
@@ -789,31 +1137,121 @@ class HouseholdRepository:
             recurrence=recurrence,
             weekday=weekday.upper(),
             age_appropriate_note=age_appropriate_note.strip() if age_appropriate_note else None,
-            due_date_local=due_date_local.strip() if due_date_local else None,
+            due_date_local=cleaned_due,
             status="PENDING",
             reminder_count=0,
             max_reminders=bounded_reminders,
             completed_at_utc=None,
             completed_by=None,
             created_at_utc=now_iso,
+            occurrence_id=occ_id,
+            occurrence_date_local=occ_date_str,
+            verification_status=VerificationStatus.UNVERIFIED if occ_id is not None else None,
+            scheduled_today=scheduled_today,
+            recurrence_days=cleaned_days,
+            interval_days=bounded_interval,
         )
 
-    def complete_chore(self, *, chore_id: str, completed_by: str) -> HouseholdChoreRecord:
-        now_iso = _utc_iso()
+    def complete_chore(
+        self,
+        *,
+        chore_id: str,
+        completed_by: str,
+        verification_status: VerificationStatus = VerificationStatus.PARENT_VERIFIED,
+        target_date_local: date | None = None,
+    ) -> HouseholdChoreRecord:
+        now_utc = self._utc_now_fn()
+        now_iso = _utc_iso(now_utc)
+        # Timer expiration (DURATION_ELAPSED) or UNVERIFIED must never mark a task completed.
+        marks_completed = verification_status in (
+            VerificationStatus.PARENT_VERIFIED,
+            VerificationStatus.SENSOR_VERIFIED,
+            VerificationStatus.CHILD_REPORTED,
+        )
+        next_status: ChoreStatus = "COMPLETED" if marks_completed else "PENDING"
         with self._writer_coordinator.acquire():
             conn = self._open_conn(readonly=False)
             try:
                 conn.execute("BEGIN IMMEDIATE;")
-                cur = conn.execute(
+                tz_name = self._get_household_timezone_conn(conn)
+                target_date = target_date_local or to_household_local_date(now_utc, tz_name)
+                target_str = target_date.isoformat()
+                chore_row = conn.execute(
                     """
-                    UPDATE HOUSEHOLD_CHORES
-                    SET status = 'COMPLETED', completed_at_utc = ?, completed_by = ?
+                    SELECT recurrence, due_date_local, created_at_utc
+                    FROM HOUSEHOLD_CHORES
                     WHERE id = ? AND household_id = ?;
                     """,
-                    (now_iso, completed_by, chore_id, DEFAULT_HOUSEHOLD_ID),
-                )
-                if cur.rowcount == 0:
+                    (chore_id, DEFAULT_HOUSEHOLD_ID),
+                ).fetchone()
+                if chore_row is None:
                     raise PersistenceError("Chore not found.", error_code="CHORE_NOT_FOUND")
+                rec = str(chore_row[0])
+                due_local = str(chore_row[1]) if chore_row[1] is not None else None
+                created_d = to_household_local_date(str(chore_row[2]), tz_name)
+
+                if rec == "ONCE":
+                    existing_once = conn.execute(
+                        "SELECT occurrence_date_local FROM CHORE_OCCURRENCES "
+                        "WHERE chore_id = ? LIMIT 1;",
+                        (chore_id,),
+                    ).fetchone()
+                    occ_date = (
+                        str(existing_once[0])
+                        if existing_once is not None
+                        else (due_local or created_d.isoformat())
+                    )
+                else:
+                    occ_date = target_str
+
+                conn.execute(
+                    """
+                    INSERT OR IGNORE INTO CHORE_OCCURRENCES (
+                        id, chore_id, household_id, occurrence_date_local, status,
+                        verification_status, reminder_count, created_at_utc
+                    ) VALUES (?, ?, ?, ?, 'PENDING', 'UNVERIFIED', 0, ?);
+                    """,
+                    (
+                        f"occ-{chore_id}-{occ_date}",
+                        chore_id,
+                        DEFAULT_HOUSEHOLD_ID,
+                        occ_date,
+                        now_iso,
+                    ),
+                )
+                conn.execute(
+                    """
+                    UPDATE CHORE_OCCURRENCES
+                    SET status = ?,
+                        verification_status = ?,
+                        completed_at_utc = ?,
+                        completed_by = ?
+                    WHERE chore_id = ? AND occurrence_date_local = ?;
+                    """,
+                    (
+                        next_status,
+                        verification_status.value,
+                        now_iso if marks_completed else None,
+                        completed_by if marks_completed else None,
+                        chore_id,
+                        occ_date,
+                    ),
+                )
+                if rec == "ONCE":
+                    conn.execute(
+                        """
+                        UPDATE HOUSEHOLD_CHORES
+                        SET status = ?, completed_at_utc = ?, completed_by = ?
+                        WHERE id = ? AND household_id = ?;
+                        """,
+                        (
+                            next_status,
+                            now_iso if marks_completed else None,
+                            completed_by if marks_completed else None,
+                            chore_id,
+                            DEFAULT_HOUSEHOLD_ID,
+                        ),
+                    )
                 conn.commit()
             except Exception:
                 with suppress(Exception):
@@ -822,7 +1260,10 @@ class HouseholdRepository:
                 raise
             finally:
                 conn.close()
-        found = next((c for c in self.list_chores() if c.id == chore_id), None)
+        found = next(
+            (c for c in self.list_chores(target_date_local=target_date) if c.id == chore_id),
+            None,
+        )
         assert found is not None
         return found
 

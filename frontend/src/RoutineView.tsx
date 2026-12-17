@@ -7,6 +7,7 @@ import {
 import { WeeklyIntelligenceSection } from "./WeeklyIntelligenceSection.tsx";
 import type {
   ActiveParentSnapshot,
+  ChoreRecurrencePattern,
   GmailStatusResponse,
   HouseholdChore,
   RecurrencePattern,
@@ -73,7 +74,7 @@ export interface RoutineViewProps {
   onCreateChore?: (payload: {
     title: string;
     assigned_member_name: string;
-    recurrence: RecurrencePattern;
+    recurrence: ChoreRecurrencePattern;
     weekday?: string;
   }) => Promise<boolean> | void;
   onCompleteChore?: (choreId: string) => void;
@@ -146,7 +147,7 @@ export function RoutineView({
   const [validationError, setValidationError] = useState<string | null>(null);
   const [choreTitle, setChoreTitle] = useState("");
   const [choreAssignee, setChoreAssignee] = useState("");
-  const [choreRecurrence, setChoreRecurrence] = useState<RecurrencePattern>("ONCE");
+  const [choreRecurrence, setChoreRecurrence] = useState<ChoreRecurrencePattern>("ONCE");
 
   const stepsKey = stepsList.map((s) => `${s.id}:${s.step_order}`).join(",");
   useEffect(() => {
@@ -618,8 +619,8 @@ export function RoutineView({
                     </span>
                     <div className="hg-small" style={{ marginTop: "0.2rem" }}>
                       {chore.status === "COMPLETED" && chore.completed_at_utc
-                        ? `Completed by ${chore.completed_by ?? "member"} · ${formatLocalTime(chore.completed_at_utc)}`
-                        : `Max reminders capped at ${chore.max_reminders}`}
+                        ? `Completed (${chore.verification_status ?? "PARENT_VERIFIED"}) by ${chore.completed_by ?? "member"} · ${formatLocalTime(chore.completed_at_utc)}`
+                        : `Max reminders capped at ${chore.max_reminders}${chore.occurrence_date_local ? ` · ${chore.occurrence_date_local}` : ""}`}
                     </div>
                   </div>
                   <div className="hg-row-actions">
@@ -679,12 +680,13 @@ export function RoutineView({
               <select
                 className="hg-input"
                 value={choreRecurrence}
-                onChange={(e) => setChoreRecurrence(e.target.value as RecurrencePattern)}
+                onChange={(e) => setChoreRecurrence(e.target.value as ChoreRecurrencePattern)}
               >
                 <option value="ONCE">Once</option>
                 <option value="DAILY">Daily</option>
                 <option value="WEEKDAYS">Weekdays</option>
                 <option value="WEEKLY">Weekly</option>
+                <option value="CUSTOM">Custom schedule</option>
               </select>
             </div>
             <div className="hg-actions">

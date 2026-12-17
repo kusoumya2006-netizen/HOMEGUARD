@@ -937,6 +937,107 @@ class Migration:
         return hashlib.sha256(self.sql.encode("utf-8")).hexdigest()
 
 
+def _build_v8_sql() -> str:
+    """Add SESSION_DATES and occurrence-based CHORE_OCCURRENCES tables."""
+    return """
+    CREATE TABLE IF NOT EXISTS SESSION_DATES (
+        session_id TEXT PRIMARY KEY REFERENCES SESSIONS(id) ON DELETE CASCADE,
+        household_date_local TEXT NOT NULL
+    );
+
+    INSERT OR IGNORE INTO SESSION_DATES (session_id, household_date_local)
+    SELECT id, substr(started_at_utc, 1, 10)
+    FROM SESSIONS;
+
+    CREATE INDEX IF NOT EXISTS idx_session_dates_local
+        ON SESSION_DATES(household_date_local);
+
+    CREATE TABLE IF NOT EXISTS HOUSEHOLD_CHORES_V8 (
+        id TEXT PRIMARY KEY,
+        household_id TEXT NOT NULL REFERENCES HOUSEHOLDS(id) ON DELETE CASCADE,
+        title TEXT NOT NULL,
+        assigned_member_id TEXT REFERENCES FAMILY_MEMBERS(id) ON DELETE SET NULL,
+        assigned_member_name TEXT NOT NULL,
+        recurrence TEXT NOT NULL DEFAULT 'ONCE' CHECK(
+            recurrence IN ('ONCE', 'DAILY', 'WEEKDAYS', 'WEEKLY', 'CUSTOM')
+        ),
+        weekday TEXT NOT NULL DEFAULT 'UNSCHEDULED',
+        age_appropriate_note TEXT,
+        due_date_local TEXT,
+        status TEXT NOT NULL DEFAULT 'PENDING' CHECK(status IN ('PENDING', 'COMPLETED')),
+        reminder_count INTEGER NOT NULL DEFAULT 0 CHECK(reminder_count >= 0),
+        max_reminders INTEGER NOT NULL DEFAULT 3 CHECK(max_reminders BETWEEN 1 AND 3),
+        completed_at_utc TEXT,
+        completed_by TEXT,
+        created_at_utc TEXT NOT NULL,
+        recurrence_days TEXT,
+        interval_days INTEGER NOT NULL DEFAULT 1 CHECK(interval_days >= 1)
+    );
+
+    INSERT INTO HOUSEHOLD_CHORES_V8 (
+        id, household_id, title, assigned_member_id, assigned_member_name,
+        recurrence, weekday, age_appropriate_note, due_date_local,
+        status, reminder_count, max_reminders, completed_at_utc,
+        completed_by, created_at_utc, recurrence_days, interval_days
+    )
+    SELECT
+        id, household_id, title, assigned_member_id, assigned_member_name,
+        recurrence, weekday, age_appropriate_note, due_date_local,
+        status, reminder_count, max_reminders, completed_at_utc,
+        completed_by, created_at_utc, NULL, 1
+    FROM HOUSEHOLD_CHORES;
+
+    DROP TABLE HOUSEHOLD_CHORES;
+    ALTER TABLE HOUSEHOLD_CHORES_V8 RENAME TO HOUSEHOLD_CHORES;
+
+    CREATE TABLE IF NOT EXISTS CHORE_OCCURRENCES (
+        id TEXT PRIMARY KEY,
+        chore_id TEXT NOT NULL REFERENCES HOUSEHOLD_CHORES(id) ON DELETE CASCADE,
+        household_id TEXT NOT NULL REFERENCES HOUSEHOLDS(id) ON DELETE CASCADE,
+        occurrence_date_local TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'PENDING' CHECK(status IN ('PENDING', 'COMPLETED')),
+        verification_status TEXT CHECK(
+            verification_status IS NULL OR verification_status IN (
+                'SENSOR_VERIFIED',
+                'PARENT_VERIFIED',
+                'CHILD_REPORTED',
+                'DURATION_ELAPSED',
+                'UNVERIFIED'
+            )
+        ),
+        reminder_count INTEGER NOT NULL DEFAULT 0 CHECK(reminder_count >= 0),
+        completed_at_utc TEXT,
+        completed_by TEXT,
+        created_at_utc TEXT NOT NULL,
+        UNIQUE(chore_id, occurrence_date_local)
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_chore_occurrences_date
+        ON CHORE_OCCURRENCES(household_id, occurrence_date_local, status);
+
+    INSERT OR IGNORE INTO CHORE_OCCURRENCES (
+        id, chore_id, household_id, occurrence_date_local, status,
+        verification_status, reminder_count, completed_at_utc, completed_by,
+        created_at_utc
+    )
+    SELECT
+        'occ-' || id || '-' || COALESCE(
+            substr(completed_at_utc, 1, 10), due_date_local, substr(created_at_utc, 1, 10)
+        ),
+        id,
+        household_id,
+        COALESCE(substr(completed_at_utc, 1, 10), due_date_local, substr(created_at_utc, 1, 10)),
+        status,
+        CASE WHEN status = 'COMPLETED' THEN 'PARENT_VERIFIED' ELSE 'UNVERIFIED' END,
+        reminder_count,
+        completed_at_utc,
+        completed_by,
+        created_at_utc
+    FROM HOUSEHOLD_CHORES
+    WHERE status = 'COMPLETED' OR recurrence = 'ONCE';
+    """
+
+
 MIGRATIONS: tuple[Migration, ...] = (
     Migration(
         version=1,
@@ -972,6 +1073,11 @@ MIGRATIONS: tuple[Migration, ...] = (
         version=7,
         name="0007_household_platform_domains",
         sql=_build_v7_sql(),
+    ),
+    Migration(
+        version=8,
+        name="0008_occurrence_based_task_lifecycle",
+        sql=_build_v8_sql(),
     ),
 )
 

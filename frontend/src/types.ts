@@ -508,6 +508,7 @@ export type TaskWeekday =
   | "UNSCHEDULED";
 
 export type RecurrencePattern = "ONCE" | "WEEKLY" | "WEEKDAYS" | "DAILY";
+export type ChoreRecurrencePattern = RecurrencePattern | "CUSTOM";
 
 export type ExtractionConfidence = "HIGH" | "MEDIUM" | "LOW";
 
@@ -633,13 +634,34 @@ export interface HouseholdChore {
   title: string;
   assigned_member_id: string | null;
   assigned_member_name: string;
-  recurrence: RecurrencePattern;
+  recurrence: ChoreRecurrencePattern;
   weekday: string;
   age_appropriate_note: string | null;
   due_date_local: string | null;
   status: "PENDING" | "COMPLETED";
   reminder_count: number;
   max_reminders: number;
+  completed_at_utc: string | null;
+  completed_by: string | null;
+  created_at_utc: string;
+  occurrence_id?: string | null;
+  occurrence_date_local?: string | null;
+  verification_status?: VerificationStatus | null;
+  scheduled_today?: boolean;
+  recurrence_days?: string | null;
+  interval_days?: number;
+}
+
+export interface ChoreOccurrenceItem {
+  id: string;
+  chore_id: string;
+  household_id: string;
+  title: string;
+  assigned_member_name: string;
+  recurrence: ChoreRecurrencePattern;
+  occurrence_date_local: string;
+  status: "PENDING" | "COMPLETED";
+  verification_status: VerificationStatus | null;
   completed_at_utc: string | null;
   completed_by: string | null;
   created_at_utc: string;
@@ -696,6 +718,7 @@ export interface HouseholdOverviewResponse {
   announcements: HouseholdAnnouncement[];
   important_dates: ImportantDateItem[];
   chores: HouseholdChore[];
+  chore_history?: ChoreOccurrenceItem[];
   resources: HouseholdResourceItem[];
   memories: HouseholdMemoryEntry[];
   maintenance: MaintenanceReminder[];

@@ -19,6 +19,11 @@ from homeguard.domain.enums import (
     Role,
     VerificationStatus,
 )
+from homeguard.domain.schedule import (
+    local_date_str,
+    routine_matches_date,
+    to_household_local_date,
+)
 from homeguard.persistence.connection import (
     PrimaryWriterCoordinator,
     SqlCipherConnection,
@@ -103,6 +108,7 @@ class SessionRecord:
     completion_idempotency_key: str | None
     started_at_utc: str
     ended_at_utc: str | None
+    household_date_local: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -167,11 +173,13 @@ class SessionRepository:
         key_provider: KeyProvider,
         writer_coordinator: PrimaryWriterCoordinator,
         commit_fn: Callable[[SqlCipherConnection, str], None] | None = None,
+        utc_now_fn: Callable[[], datetime] = lambda: datetime.now(tz=UTC),
     ) -> None:
         self._db_path = db_path
         self._key_provider = key_provider
         self._writer_coordinator = writer_coordinator
         self._commit_fn = commit_fn
+        self._utc_now_fn = utc_now_fn
 
     def _open_conn(self, *, readonly: bool = False) -> SqlCipherConnection:
         dek = self._key_provider.get_primary_dek()
@@ -204,7 +212,101 @@ class SessionRepository:
             completion_idempotency_key=str(row[7]) if row[7] is not None else None,
             started_at_utc=str(row[8]),
             ended_at_utc=str(row[9]) if row[9] is not None else None,
+            household_date_local=str(row[10]) if len(row) > 10 and row[10] is not None else None,
         )
+
+    @staticmethod
+    def _get_household_timezone_conn(conn: SqlCipherConnection) -> str:
+        with suppress(Exception):
+            row = conn.execute(
+                "SELECT timezone_name FROM HOUSEHOLDS WHERE id = 'household-primary' LIMIT 1;"
+            ).fetchone()
+            if row is not None and row[0]:
+                return str(row[0])
+        return "Local"
+
+    def _close_prior_day_sessions_conn(
+        self,
+        conn: SqlCipherConnection,
+        *,
+        now_utc: datetime,
+    ) -> int:
+        tz_name = self._get_household_timezone_conn(conn)
+        today_local = to_household_local_date(now_utc, tz_name)
+        now_iso = _utc_iso(now_utc)
+        open_rows = conn.execute(
+            """
+            SELECT s.id, s.started_at_utc, sd.household_date_local, s.fsm_state
+            FROM SESSIONS AS s
+            LEFT JOIN SESSION_DATES AS sd ON sd.session_id = s.id
+            WHERE s.ended_at_utc IS NULL AND s.fsm_state != 'EMERGENCY_ACTIVE';
+            """
+        ).fetchall()
+        closed_count = 0
+        for row in open_rows:
+            sess_id = str(row[0])
+            started_iso = str(row[1])
+            stored_date = str(row[2]) if row[2] is not None else None
+            sess_date = (
+                to_household_local_date(started_iso, tz_name)
+                if stored_date is None
+                else to_household_local_date(f"{stored_date}T12:00:00+00:00", "UTC")
+            )
+            if sess_date < today_local:
+                # Close stale prior-day session without fabricating task completion.
+                conn.execute(
+                    "UPDATE SESSIONS SET ended_at_utc = ?, current_step_id = NULL WHERE id = ?;",
+                    (now_iso, sess_id),
+                )
+                end_key = build_transition_idempotency_key(
+                    sess_id,
+                    None,
+                    "SESSION_END",
+                    f"day_rollover:{today_local.isoformat()}",
+                )
+                conn.execute(
+                    """
+                    INSERT OR IGNORE INTO SESSION_EVENTS (
+                        id, session_id, transition_idempotency_key, event_type, actor,
+                        structured_payload_json, transcript_text_nullable,
+                        created_at_utc, transcript_expires_at_utc
+                    ) VALUES (?, ?, ?, 'SESSION_END', 'SYSTEM', ?, NULL, ?, NULL);
+                    """,
+                    (
+                        f"evt-{uuid4()}",
+                        sess_id,
+                        end_key,
+                        json.dumps(
+                            {
+                                "reason": "household_day_rollover",
+                                "rolled_over_to_date": today_local.isoformat(),
+                                "preserved_fsm_state": str(row[3]),
+                            },
+                            sort_keys=True,
+                        ),
+                        now_iso,
+                    ),
+                )
+                closed_count += 1
+        return closed_count
+
+    def expire_prior_day_sessions(self, *, now_utc: datetime | None = None) -> int:
+        """Close stale un-ended non-emergency sessions from earlier household calendar days."""
+        effective_now = now_utc or self._utc_now_fn()
+        with self._writer_coordinator.acquire():
+            conn = self._open_conn(readonly=False)
+            try:
+                conn.execute("BEGIN IMMEDIATE;")
+                closed = self._close_prior_day_sessions_conn(conn, now_utc=effective_now)
+                self._commit(conn, "expire_prior_day_sessions")
+                return closed
+            except PersistenceError:
+                with suppress(Exception):
+                    if conn.in_transaction:
+                        conn.rollback()
+                raise
+            finally:
+                conn.close()
 
     @staticmethod
     def _row_to_step(row: tuple[Any, ...]) -> TaskStepRecord:
@@ -368,24 +470,39 @@ class SessionRepository:
         )
         return child, routine, [self._row_to_step(row) for row in step_rows]
 
-    def get_active_session(self) -> SessionRecord | None:
-        """Return the active (un-ended) session if one exists."""
+    def get_active_session(self, *, now_utc: datetime | None = None) -> SessionRecord | None:
+        """Return the active (un-ended) session for the current household day, if one exists."""
         conn = self._open_conn(readonly=True)
         try:
+            tz_name = self._get_household_timezone_conn(conn)
+            today_local = to_household_local_date(now_utc or self._utc_now_fn(), tz_name)
             row = conn.execute(
                 """
-                SELECT id, child_id, routine_id, trigger_door_event_id, arrival_status,
-                       fsm_state, current_step_id, completion_idempotency_key,
-                       started_at_utc, ended_at_utc
-                FROM SESSIONS
-                WHERE ended_at_utc IS NULL
-                ORDER BY started_at_utc DESC, rowid DESC
+                SELECT s.id, s.child_id, s.routine_id, s.trigger_door_event_id,
+                       s.arrival_status, s.fsm_state, s.current_step_id,
+                       s.completion_idempotency_key, s.started_at_utc, s.ended_at_utc,
+                       sd.household_date_local
+                FROM SESSIONS AS s
+                LEFT JOIN SESSION_DATES AS sd ON sd.session_id = s.id
+                WHERE s.ended_at_utc IS NULL
+                ORDER BY s.started_at_utc DESC, s.rowid DESC
                 LIMIT 1;
                 """
             ).fetchone()
         finally:
             conn.close()
-        return self._row_to_session(row) if row is not None else None
+        if row is None:
+            return None
+        sess = self._row_to_session(row)
+        if sess.fsm_state != FsmState.EMERGENCY_ACTIVE:
+            sess_date = (
+                to_household_local_date(sess.started_at_utc, tz_name)
+                if not sess.household_date_local
+                else to_household_local_date(f"{sess.household_date_local}T12:00:00+00:00", "UTC")
+            )
+            if sess_date < today_local:
+                return None
+        return sess
 
     def get_latest_session(self) -> SessionRecord | None:
         """Return the most recent session (active or ended)."""
@@ -393,17 +510,79 @@ class SessionRepository:
         try:
             row = conn.execute(
                 """
-                SELECT id, child_id, routine_id, trigger_door_event_id, arrival_status,
-                       fsm_state, current_step_id, completion_idempotency_key,
-                       started_at_utc, ended_at_utc
-                FROM SESSIONS
-                ORDER BY started_at_utc DESC, rowid DESC
+                SELECT s.id, s.child_id, s.routine_id, s.trigger_door_event_id,
+                       s.arrival_status, s.fsm_state, s.current_step_id,
+                       s.completion_idempotency_key, s.started_at_utc, s.ended_at_utc,
+                       sd.household_date_local
+                FROM SESSIONS AS s
+                LEFT JOIN SESSION_DATES AS sd ON sd.session_id = s.id
+                ORDER BY s.started_at_utc DESC, s.rowid DESC
                 LIMIT 1;
                 """
             ).fetchone()
         finally:
             conn.close()
         return self._row_to_session(row) if row is not None else None
+
+    def get_latest_session_for_date(
+        self,
+        *,
+        now_utc: datetime | None = None,
+    ) -> SessionRecord | None:
+        """Return today's most recent session without leaking yesterday's completed tasks."""
+        conn = self._open_conn(readonly=True)
+        try:
+            tz_name = self._get_household_timezone_conn(conn)
+            today_str = local_date_str(now_utc or self._utc_now_fn(), tz_name)
+            rows = conn.execute(
+                """
+                SELECT s.id, s.child_id, s.routine_id, s.trigger_door_event_id,
+                       s.arrival_status, s.fsm_state, s.current_step_id,
+                       s.completion_idempotency_key, s.started_at_utc, s.ended_at_utc,
+                       sd.household_date_local
+                FROM SESSIONS AS s
+                LEFT JOIN SESSION_DATES AS sd ON sd.session_id = s.id
+                ORDER BY s.started_at_utc DESC, s.rowid DESC
+                LIMIT 10;
+                """
+            ).fetchall()
+        finally:
+            conn.close()
+        for row in rows:
+            sess = self._row_to_session(row)
+            sess_date_str = sess.household_date_local or local_date_str(
+                sess.started_at_utc, tz_name
+            )
+            if sess_date_str == today_str:
+                return sess
+        return None
+
+    def select_routine_for_date(
+        self,
+        *,
+        default_routine_id: str,
+        now_utc: datetime | None = None,
+    ) -> str:
+        """Select an active routine matching today's weekday in the household timezone."""
+        conn = self._open_conn(readonly=True)
+        try:
+            tz_name = self._get_household_timezone_conn(conn)
+            today_local = to_household_local_date(now_utc or self._utc_now_fn(), tz_name)
+            rows = conn.execute(
+                """
+                SELECT id, weekday_mask
+                FROM ROUTINES
+                WHERE active = 1
+                ORDER BY CASE WHEN id = ? THEN 0 ELSE 1 END, id ASC;
+                """,
+                (default_routine_id,),
+            ).fetchall()
+        finally:
+            conn.close()
+        for row in rows:
+            if routine_matches_date(int(row[1]), today_local):
+                return str(row[0])
+        return default_routine_id
 
     def get_session(self, session_id: str) -> SessionRecord | None:
         """Fetch a session by ID."""
@@ -502,6 +681,9 @@ class SessionRepository:
             conn = self._open_conn(readonly=False)
             try:
                 conn.execute("BEGIN IMMEDIATE;")
+                tz_name = self._get_household_timezone_conn(conn)
+                household_date_str = local_date_str(started_at_utc, tz_name)
+                self._close_prior_day_sessions_conn(conn, now_utc=started_at_utc)
                 conn.execute(
                     """
                     INSERT OR IGNORE INTO DOOR_ADAPTERS (
@@ -568,11 +750,13 @@ class SessionRepository:
 
                 active_row = conn.execute(
                     """
-                    SELECT id, child_id, routine_id, trigger_door_event_id, arrival_status,
-                           fsm_state, current_step_id, completion_idempotency_key,
-                           started_at_utc, ended_at_utc
-                    FROM SESSIONS
-                    WHERE ended_at_utc IS NULL
+                    SELECT s.id, s.child_id, s.routine_id, s.trigger_door_event_id,
+                           s.arrival_status, s.fsm_state, s.current_step_id,
+                           s.completion_idempotency_key, s.started_at_utc, s.ended_at_utc,
+                           sd.household_date_local
+                    FROM SESSIONS AS s
+                    LEFT JOIN SESSION_DATES AS sd ON sd.session_id = s.id
+                    WHERE s.ended_at_utc IS NULL
                     LIMIT 1;
                     """
                 ).fetchone()
@@ -602,6 +786,13 @@ class SessionRepository:
                         FsmState.ARRIVAL_CONFIRMATION.value,
                         started_iso,
                     ),
+                )
+                conn.execute(
+                    """
+                    INSERT OR REPLACE INTO SESSION_DATES (session_id, household_date_local)
+                    VALUES (?, ?);
+                    """,
+                    (session_id, household_date_str),
                 )
 
                 arrival_idem_key = build_transition_idempotency_key(
@@ -637,11 +828,13 @@ class SessionRepository:
 
                 created_row = conn.execute(
                     """
-                    SELECT id, child_id, routine_id, trigger_door_event_id, arrival_status,
-                           fsm_state, current_step_id, completion_idempotency_key,
-                           started_at_utc, ended_at_utc
-                    FROM SESSIONS
-                    WHERE id = ?;
+                    SELECT s.id, s.child_id, s.routine_id, s.trigger_door_event_id,
+                           s.arrival_status, s.fsm_state, s.current_step_id,
+                           s.completion_idempotency_key, s.started_at_utc, s.ended_at_utc,
+                           sd.household_date_local
+                    FROM SESSIONS AS s
+                    LEFT JOIN SESSION_DATES AS sd ON sd.session_id = s.id
+                    WHERE s.id = ?;
                     """,
                     (session_id,),
                 ).fetchone()
@@ -2718,9 +2911,11 @@ class SessionRepository:
                 SELECT s.id, s.routine_id, COALESCE(r.name, s.routine_id), s.arrival_status,
                        s.fsm_state, s.started_at_utc, s.ended_at_utc,
                        (SELECT count(*) FROM SESSION_STEP_STATES AS st WHERE st.session_id = s.id),
-                       (SELECT count(*) FROM SESSION_EVENTS AS se WHERE se.session_id = s.id)
+                       (SELECT count(*) FROM SESSION_EVENTS AS se WHERE se.session_id = s.id),
+                       sd.household_date_local
                 FROM SESSIONS AS s
                 LEFT JOIN ROUTINES AS r ON r.id = s.routine_id
+                LEFT JOIN SESSION_DATES AS sd ON sd.session_id = s.id
                 ORDER BY s.started_at_utc DESC
                 LIMIT ?;
                 """,
@@ -2737,6 +2932,7 @@ class SessionRepository:
                     "ended_at_utc": str(row[6]) if row[6] is not None else None,
                     "completed_step_count": int(row[7]),
                     "session_event_count": int(row[8]),
+                    "household_date_local": str(row[9]) if row[9] is not None else None,
                     "protected_by_audit_history": True,
                 }
                 for row in rows

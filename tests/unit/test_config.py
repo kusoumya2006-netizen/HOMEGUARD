@@ -33,6 +33,8 @@ def _isolated_load(
         "HOMEGUARD_PRIVACY__ZERO_TRANSCRIPT_MODE",
         "HOMEGUARD_PRIVACY__STRUCTURED_HISTORY_TTL_DAYS",
         "HOMEGUARD_CAREGIVER_POLICY__ALLOW_TASK_SKIP_OR_VERIFY",
+        "HOMEGUARD_CORS_ALLOWED_ORIGINS",
+        "HOMEGUARD_SECURITY__CORS_ALLOWED_ORIGINS",
     ):
         monkeypatch.delenv(key, raising=False)
     return load_settings(config_path)
@@ -194,3 +196,30 @@ def test_env_overrides_and_secret_exclusion(monkeypatch: pytest.MonkeyPatch) -> 
     dumped = settings.model_dump()
     assert "dev_db_key_placeholder" not in dumped
     assert "super-secret-placeholder-value" not in repr(settings)
+
+
+def test_cors_allowed_origins_comma_separated_trimming_and_validation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _isolated_load(monkeypatch, None)
+    monkeypatch.setenv(
+        "HOMEGUARD_CORS_ALLOWED_ORIGINS",
+        " https://homeguard-roan.vercel.app/ , , "
+        "HTTPS://homeguard-pl05g8l5p-kusoumya2006-netizens-projects.vercel.app/ , "
+        "https://homeguard-roan.vercel.app ",
+    )
+
+    settings = load_settings(None)
+    assert settings.security.cors_allowed_origins == (
+        "https://homeguard-roan.vercel.app",
+        "https://homeguard-pl05g8l5p-kusoumya2006-netizens-projects.vercel.app",
+    )
+    assert settings.security.has_cross_site_https_origins is True
+
+    monkeypatch.setenv("HOMEGUARD_CORS_ALLOWED_ORIGINS", "https://homeguard-roan.vercel.app, *")
+    with pytest.raises(ConfigurationError, match="Wildcard"):
+        load_settings(None)
+
+    monkeypatch.setenv("HOMEGUARD_CORS_ALLOWED_ORIGINS", "http://homeguard-roan.vercel.app")
+    with pytest.raises(ConfigurationError, match="must use https://"):
+        load_settings(None)
