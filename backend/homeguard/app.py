@@ -720,7 +720,13 @@ def create_app(
             allow_credentials=True,
             allow_private_network=True,
             allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
-            allow_headers=["Content-Type", "X-CSRF-Token"],
+            allow_headers=[
+                "Content-Type",
+                "X-CSRF-Token",
+                "Cache-Control",
+                "Pragma",
+                "Last-Event-ID",
+            ],
         )
 
     return app

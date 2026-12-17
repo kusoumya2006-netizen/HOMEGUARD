@@ -817,6 +817,26 @@ def test_vercel_cors_preflight_cross_origin_cookie_and_csrf_flow(tmp_path: Path)
         assert preflight.headers.get("access-control-allow-credentials") == "true"
         assert preflight.headers.get("access-control-allow-private-network") == "true"
 
+        for route_path, method in (
+            ("/readyz", "GET"),
+            ("/api/v1/auth/me", "GET"),
+            ("/api/v1/companion/briefing", "GET"),
+            ("/dev/simulator/session/status", "GET"),
+        ):
+            devtools_preflight = client.options(
+                route_path,
+                headers={
+                    "Origin": vercel_origin,
+                    "Access-Control-Request-Method": method,
+                    "Access-Control-Request-Headers": "Cache-Control,Pragma,Last-Event-ID",
+                    "Access-Control-Request-Private-Network": "true",
+                },
+            )
+            assert devtools_preflight.status_code == 200, route_path
+            assert devtools_preflight.headers.get("access-control-allow-origin") == vercel_origin
+            assert devtools_preflight.headers.get("access-control-allow-credentials") == "true"
+            assert devtools_preflight.headers.get("access-control-allow-private-network") == "true"
+
         evil_preflight = client.options(
             "/api/v1/auth/login",
             headers={

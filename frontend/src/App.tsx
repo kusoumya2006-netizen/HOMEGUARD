@@ -1,5 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { createSingleFlightRunner, isSnapshotStale } from "./actionGuard.ts";
+import {
+  computeNextPollDelayMs,
+  createSingleFlightRunner,
+  isSnapshotStale,
+} from "./actionGuard.ts";
 import { ActivityView } from "./ActivityView.tsx";
 import { ApiRequestError, HomeguardDemoApiClient, HomeguardParentApiClient } from "./api.ts";
 import {
@@ -45,8 +49,6 @@ import type {
   WeeklyPlanResponse,
 } from "./types.ts";
 
-const POLL_INTERVAL_MS = 1500;
-const SSE_POLL_INTERVAL_MS = 8000;
 const VALID_TABS: ReadonlySet<DashboardTab> = new Set([
   "home",
   "family",
@@ -131,6 +133,11 @@ export function App() {
   const pollCycleCountRef = useRef(0);
   const pollGenRef = useRef(0);
   const wasAuthenticatedRef = useRef(false);
+  const initialAuthProbeDoneRef = useRef(false);
+  const devProbeDoneRef = useRef(false);
+  const consecutiveFailuresRef = useRef(0);
+  const viewingDiagnosticsRef = useRef(activeTab === "diagnostics");
+  viewingDiagnosticsRef.current = activeTab === "diagnostics";
 
   const clearAuthenticatedState = useCallback((expiryNotice?: string) => {
     pollGenRef.current += 1;
@@ -165,24 +172,26 @@ export function App() {
     }
   }, []);
 
-  const refreshSystemAndDev = useCallback(async () => {
+  const refreshSystemAndDev = useCallback(async (): Promise<boolean> => {
     const startGen = pollGenRef.current;
     if (configError) {
       setConnectionStatus("disconnected");
       setDevAvailable(false);
-      return;
+      return false;
     }
     try {
       const ready = await parentClient.fetchReadiness();
       if (pollGenRef.current !== startGen) {
-        return;
+        return false;
       }
+      consecutiveFailuresRef.current = 0;
       setReadiness(ready);
       setConnectionStatus("connected");
     } catch (err) {
       if (pollGenRef.current !== startGen) {
-        return;
+        return false;
       }
+      consecutiveFailuresRef.current += 1;
       setConnectionStatus("disconnected");
       if (
         err instanceof ApiRequestError &&
@@ -195,24 +204,34 @@ export function App() {
           "No HOMEGUARD backend origin configured (VITE_HOMEGUARD_API_BASE_URL). Configure a secured HTTPS origin for your HOMEGUARD hub.",
         );
       }
+      return false;
+    }
+
+    const shouldFetchDev =
+      wasAuthenticatedRef.current || viewingDiagnosticsRef.current || !devProbeDoneRef.current;
+    if (!shouldFetchDev) {
+      return true;
     }
 
     try {
       const next = await devClient.fetchSnapshot("front_door");
       if (pollGenRef.current !== startGen) {
-        return;
+        return true;
       }
+      devProbeDoneRef.current = true;
       setDevSnapshot(next);
       setDevAvailable(true);
     } catch (err) {
       if (pollGenRef.current !== startGen) {
-        return;
+        return true;
       }
       if (err instanceof ApiRequestError && (err.status === 404 || err.status === 405)) {
+        devProbeDoneRef.current = true;
         setDevAvailable(false);
         setActiveTab((prev) => (prev === "diagnostics" ? "home" : prev));
       }
     }
+    return true;
   }, [configError, devClient, parentClient]);
 
   const refreshParent = useCallback(
@@ -221,12 +240,16 @@ export function App() {
         setConnectionStatus("disconnected");
         return;
       }
+      if (!wasAuthenticatedRef.current && initialAuthProbeDoneRef.current) {
+        return;
+      }
       const startGen = pollGenRef.current;
       try {
         const me = await parentClient.getMe();
         if (pollGenRef.current !== startGen) {
           return;
         }
+        initialAuthProbeDoneRef.current = true;
         wasAuthenticatedRef.current = true;
         setAuthSession(me);
         if (me.totp_enrollment_pending) {
@@ -324,12 +347,14 @@ export function App() {
           return;
         }
         if (err instanceof ApiRequestError && err.status === 401) {
+          initialAuthProbeDoneRef.current = true;
           const expired = wasAuthenticatedRef.current;
           wasAuthenticatedRef.current = false;
           clearAuthenticatedState(
             expired ? "Your parent session expired. Please sign in again." : undefined,
           );
         } else {
+          consecutiveFailuresRef.current += 1;
           setConnectionStatus("disconnected");
         }
       }
@@ -345,7 +370,10 @@ export function App() {
       }
       pollInFlightRef.current = true;
       try {
-        await Promise.allSettled([refreshSystemAndDev(), refreshParent(includeSecondary)]);
+        const readyOk = await refreshSystemAndDev();
+        if (readyOk) {
+          await refreshParent(includeSecondary);
+        }
       } finally {
         pollInFlightRef.current = false;
         if (pendingRefreshRef.current) {
@@ -373,26 +401,54 @@ export function App() {
     return () => window.removeEventListener("hashchange", onHashChange);
   }, [activeTab, devAvailable]);
 
+  const isAuthenticated = authSession !== null;
+  const isViewingDiagnostics = activeTab === "diagnostics";
+
   useEffect(() => {
     let active = true;
+    let timer: ReturnType<typeof globalThis.setTimeout> | null = null;
+
+    const scheduleNext = () => {
+      if (!active) {
+        return;
+      }
+      const delayMs = computeNextPollDelayMs({
+        configError: Boolean(configError),
+        authenticated: isAuthenticated,
+        sseConnected,
+        consecutiveFailures: consecutiveFailuresRef.current,
+        viewingDiagnostics: isViewingDiagnostics,
+      });
+      if (delayMs === null) {
+        return;
+      }
+      timer = globalThis.setTimeout(() => {
+        void runCycle();
+      }, delayMs);
+    };
+
     const runCycle = async () => {
       if (!active) {
         return;
       }
-      pollCycleCountRef.current += 1;
-      const includeSecondary = pollCycleCountRef.current === 1 || pollCycleCountRef.current % 4 === 0;
+      if (isAuthenticated) {
+        pollCycleCountRef.current += 1;
+      }
+      const includeSecondary =
+        isAuthenticated &&
+        (pollCycleCountRef.current <= 1 || pollCycleCountRef.current % 4 === 0);
       await runCoalescedRefresh(includeSecondary);
+      scheduleNext();
     };
+
     void runCycle();
-    const intervalMs = sseConnected ? SSE_POLL_INTERVAL_MS : POLL_INTERVAL_MS;
-    const timer = globalThis.setInterval(() => {
-      void runCycle();
-    }, intervalMs);
     return () => {
       active = false;
-      globalThis.clearInterval(timer);
+      if (timer !== null) {
+        globalThis.clearTimeout(timer);
+      }
     };
-  }, [runCoalescedRefresh, sseConnected]);
+  }, [configError, isAuthenticated, isViewingDiagnostics, runCoalescedRefresh, sseConnected]);
 
   const accountId = authSession?.account_id ?? null;
   const enrollmentPending = Boolean(authSession?.totp_enrollment_pending);
@@ -472,7 +528,11 @@ export function App() {
             setError(err instanceof Error ? err.message : `${label} could not be completed.`);
           }
         } finally {
-          await Promise.allSettled([refreshParent(true), refreshSystemAndDev()]);
+          const postActions: Array<Promise<unknown>> = [refreshSystemAndDev()];
+          if (wasAuthenticatedRef.current) {
+            postActions.unshift(refreshParent(true));
+          }
+          await Promise.allSettled(postActions);
           setBusy(false);
         }
       });
@@ -623,6 +683,7 @@ export function App() {
         onLogin={(u, p, t) =>
           void runAction("Sign in", async () => {
             const session = await parentClient.login(u, p, t);
+            initialAuthProbeDoneRef.current = true;
             wasAuthenticatedRef.current = true;
             setTotpChallengeRequired(false);
             setActiveTab(session.totp_enrollment_pending ? "settings" : "home");
@@ -702,6 +763,7 @@ export function App() {
                 onClick={() =>
                   void runAction("Sign out", async () => {
                     wasAuthenticatedRef.current = false;
+                    initialAuthProbeDoneRef.current = true;
                     await parentClient.logout();
                     clearAuthenticatedState();
                   })
@@ -1196,6 +1258,7 @@ export function App() {
             onLogout={() =>
               void runAction("Sign out", async () => {
                 wasAuthenticatedRef.current = false;
+                initialAuthProbeDoneRef.current = true;
                 await parentClient.logout();
                 clearAuthenticatedState();
               })

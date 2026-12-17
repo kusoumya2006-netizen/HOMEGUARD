@@ -4,6 +4,7 @@ import test from "node:test";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import {
+  computeNextPollDelayMs,
   createSingleFlightRunner,
   isSnapshotStale,
 } from "../node_modules/.tmp-test-dist/actionGuard.js";
@@ -743,6 +744,69 @@ test("stale snapshot detector, unique door event IDs, and timeout normalization"
   assert.equal(isSnapshotStale("disconnected", true), true);
   assert.equal(isSnapshotStale("disconnected", false), false);
   assert.equal(isSnapshotStale("connected", true), false);
+
+  assert.equal(
+    computeNextPollDelayMs({
+      configError: true,
+      authenticated: false,
+      sseConnected: false,
+      consecutiveFailures: 0,
+      viewingDiagnostics: false,
+    }),
+    null,
+  );
+  assert.equal(
+    computeNextPollDelayMs({
+      configError: false,
+      authenticated: false,
+      sseConnected: false,
+      consecutiveFailures: 0,
+      viewingDiagnostics: false,
+    }),
+    15000,
+  );
+  assert.equal(
+    computeNextPollDelayMs({
+      configError: false,
+      authenticated: false,
+      sseConnected: false,
+      consecutiveFailures: 0,
+      viewingDiagnostics: true,
+    }),
+    4000,
+  );
+  assert.equal(
+    computeNextPollDelayMs({
+      configError: false,
+      authenticated: true,
+      sseConnected: false,
+      consecutiveFailures: 0,
+      viewingDiagnostics: false,
+    }),
+    4000,
+  );
+  assert.equal(
+    computeNextPollDelayMs({
+      configError: false,
+      authenticated: true,
+      sseConnected: true,
+      consecutiveFailures: 0,
+      viewingDiagnostics: false,
+    }),
+    12000,
+  );
+  assert.deepEqual(
+    [1, 2, 3, 4, 5, 6].map((consecutiveFailures) =>
+      computeNextPollDelayMs({
+        configError: false,
+        authenticated: false,
+        sseConnected: false,
+        consecutiveFailures,
+        viewingDiagnostics: false,
+      }),
+    ),
+    [3000, 6000, 12000, 24000, 30000, 30000],
+  );
 
   const externalIds = [];
   const demo = new HomeguardDemoApiClient(async (_input, init) => {
