@@ -127,6 +127,73 @@ Read [Security & Privacy](docs/security/SECURITY_AND_PRIVACY.md) and the [Safety
 
 The product is **not production-ready and is not safety-certified**. Software test results do not establish real-world safety.
 
+## Repository structure
+
+The tree below reflects the current `main` branch. It highlights the main application boundaries and representative entry points; it is not an exhaustive listing of every source file.
+
+```text
+HOMEGUARD/
+├── .env.example                 # Root environment template
+├── config/
+│   └── homeguard.example.yaml  # Example application configuration
+├── assets/
+│   ├── readme-hero.svg
+│   └── screenshots/            # Product and dashboard screenshots
+├── backend/
+│   └── homeguard/
+│       ├── adapters/           # AI, door, button, speech and HA adapters
+│       ├── api/                # FastAPI routers
+│       ├── companion/          # Companion services
+│       ├── config/             # Backend settings
+│       ├── domain/             # Domain rules and scheduling
+│       ├── experience/         # Experience-centre services
+│       ├── gateway/             # Integration boundaries
+│       ├── gmail/               # Gmail integration
+│       ├── orchestrator/       # Arrival and workflow orchestration
+│       ├── persistence/        # Repositories and database migrations
+│       ├── safety/              # Safety and emergency logic
+│       ├── security/            # Authentication and security services
+│       ├── tasks/               # Task lifecycle services
+│       └── app.py               # FastAPI application entry point
+├── frontend/
+│   ├── src/                    # React views, API client, types and styles
+│   ├── tests/                  # Frontend tests
+│   ├── package.json
+│   ├── vite.config.ts
+│   └── vercel.json              # Vercel routing configuration
+├── native/
+│   ├── macos_app/               # Native macOS application
+│   └── macos_speech/            # Swift speech adapter and tests
+├── speech_worker/
+│   └── worker.py                # Speech worker process
+├── scripts/                     # Setup, development and verification tools
+├── tests/
+│   ├── chaos/                   # Reliability and fault-injection tests
+│   ├── fixtures/                # Test fixtures
+│   ├── integration/             # API and workflow integration tests
+│   ├── privacy/                 # Privacy and data-handling tests
+│   └── unit/                    # Unit tests
+├── docs/                        # Architecture, setup, security and release docs
+├── project/                     # Product brief, requirements and decisions
+├── ops/                         # Operational checks and egress-isolation tools
+├── pyproject.toml               # Python project and tool configuration
+└── uv.lock                      # Locked Python dependencies
+```
+
+### Where to start
+
+| If you are working on… | Start in… |
+|---|---|
+| HTTP endpoints | `backend/homeguard/api/` |
+| Arrival, routines and task rules | `backend/homeguard/domain/`, `orchestrator/`, `tasks/` |
+| Hardware and simulator integrations | `backend/homeguard/adapters/` |
+| Database schema and stored records | `backend/homeguard/persistence/` |
+| Authentication and access control | `backend/homeguard/security/`, `api/auth.py` |
+| Dashboard and user interactions | `frontend/src/` |
+| Native macOS speech | `native/macos_speech/`, `speech_worker/` |
+| Automated verification | `tests/`, `frontend/tests/` |
+| Product and engineering decisions | `project/`, `docs/` |
+
 ## Run locally
 
 ### Prerequisites
