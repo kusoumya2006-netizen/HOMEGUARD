@@ -4,7 +4,6 @@ import {
   createSingleFlightRunner,
   isSnapshotStale,
 } from "./actionGuard.ts";
-import { ActivityView } from "./ActivityView.tsx";
 import { ApiRequestError, HomeguardDemoApiClient, HomeguardParentApiClient } from "./api.ts";
 import {
   CompanionView,
@@ -12,33 +11,30 @@ import {
   type CompanionChatTurn,
 } from "./CompanionView.tsx";
 import { DiagnosticsView } from "./DiagnosticsView.tsx";
-import { ExperienceCentreView } from "./ExperienceCentreView.tsx";
-import { FamilyView } from "./FamilyView.tsx";
 import { formatGreeting } from "./formatters.ts";
+import { HomeAssistantSection, type HaSurfaceMode } from "./HomeAssistantSection.tsx";
 import { HomeguardGuideDrawer, type GuideMessageItem } from "./HomeguardGuideDrawer.tsx";
 import { HomeView } from "./HomeView.tsx";
-import { OperationsView } from "./OperationsView.tsx";
-import { ResourcesView } from "./ResourcesView.tsx";
+import { ProductExperienceView } from "./ProductExperienceView.tsx";
 import { RoutineView } from "./RoutineView.tsx";
 import { SafetyView } from "./SafetyView.tsx";
 import { SettingsView } from "./SettingsView.tsx";
 import { SignInView } from "./SignInView.tsx";
+import { SmartHomeView } from "./SmartHomeView.tsx";
 import type {
   AccountSummary,
   ActiveParentSnapshot,
-  AuditLogSummary,
   ConnectionStatus,
+  ContextEvaluationSummaryView,
   DashboardSnapshot,
   DashboardTab,
-  ExperienceArchitectureResponse,
-  ExperienceDemoState,
   GatewayStatusResponse,
+  GmailEventsOverviewResponse,
   GmailStatusResponse,
+  HomeAssistantIntegrationSnapshotView,
   HouseholdBriefingResponse,
   HouseholdOverviewResponse,
-  LiveStreamEventItem,
   NasStatusResponse,
-  OperationsDevicesResponse,
   ParentAuthSession,
   PendingTotpSetup,
   PrivacyOverviewResponse,
@@ -46,36 +42,58 @@ import type {
   Role,
   RoutineDefinition,
   SessionHistoryItem,
+  SmartHomeOverviewResponse,
   WeeklyPlanResponse,
 } from "./types.ts";
 
-const VALID_TABS: ReadonlySet<DashboardTab> = new Set([
-  "home",
-  "family",
-  "routine",
-  "operations",
-  "resources",
-  "companion",
-  "safety",
-  "activity",
-  "experience",
-  "settings",
-  "diagnostics",
-]);
+export const PRIMARY_NAV_ITEMS: ReadonlyArray<{ id: DashboardTab; label: string }> = [
+  { id: "overview", label: "Overview" },
+  { id: "security", label: "Security & Entry" },
+  { id: "environment", label: "Environment" },
+  { id: "safety", label: "Safety" },
+  { id: "automations", label: "Automations" },
+  { id: "devices", label: "Devices" },
+  { id: "companion", label: "AI Companion" },
+  { id: "settings", label: "Settings" },
+];
+
+const CANONICAL_TAB_MAP: Readonly<Record<string, DashboardTab>> = {
+  overview: "overview",
+  home: "overview",
+  security: "security",
+  environment: "environment",
+  safety: "safety",
+  activity: "safety",
+  automations: "automations",
+  routine: "automations",
+  "life-planner": "automations",
+  life_planner: "automations",
+  intelligence_hub: "automations",
+  family: "automations",
+  devices: "devices",
+  smart_home: "devices",
+  resources: "devices",
+  companion: "companion",
+  settings: "settings",
+  operations: "settings",
+  diagnostics: "settings",
+  experience: "settings",
+  product_experience: "settings",
+};
 
 function readTabFromHash(): DashboardTab {
   if (typeof window === "undefined") {
-    return "home";
+    return "overview";
   }
-  const hashRaw = window.location.hash.replace(/^#\/?/, "").trim() as DashboardTab;
-  if (VALID_TABS.has(hashRaw)) {
-    return hashRaw;
+  const hashRaw = window.location.hash.replace(/^#\/?/, "").trim();
+  if (hashRaw in CANONICAL_TAB_MAP) {
+    return CANONICAL_TAB_MAP[hashRaw];
   }
-  const pathRaw = window.location.pathname.replace(/^\/+|\/+$/g, "").trim() as DashboardTab;
-  if (VALID_TABS.has(pathRaw)) {
-    return pathRaw;
+  const pathRaw = window.location.pathname.replace(/^\/+|\/+$/g, "").trim();
+  if (pathRaw in CANONICAL_TAB_MAP) {
+    return CANONICAL_TAB_MAP[pathRaw];
   }
-  return "home";
+  return "overview";
 }
 
 export function App() {
@@ -84,6 +102,7 @@ export function App() {
   const configError = parentClient.configurationError;
 
   const [activeTab, setActiveTab] = useState<DashboardTab>(() => readTabFromHash());
+  const [preAuthScreen, setPreAuthScreen] = useState<"signin" | "diagnostics" | "experience">("signin");
   const [devAvailable, setDevAvailable] = useState(true);
   const [devSnapshot, setDevSnapshot] = useState<DashboardSnapshot | null>(null);
   const [readiness, setReadiness] = useState<ReadinessResponse | null>(null);
@@ -92,29 +111,34 @@ export function App() {
   const [authSession, setAuthSession] = useState<ParentAuthSession | null>(null);
   const [parentSnapshot, setParentSnapshot] = useState<ActiveParentSnapshot | null>(null);
   const [routines, setRoutines] = useState<RoutineDefinition[]>([]);
-  const [auditLogs, setAuditLogs] = useState<AuditLogSummary[]>([]);
   const [accounts, setAccounts] = useState<AccountSummary[]>([]);
   const [pendingTotp, setPendingTotp] = useState<PendingTotpSetup | null>(null);
   const [totpChallengeRequired, setTotpChallengeRequired] = useState(false);
   const [sessionsHistory, setSessionsHistory] = useState<SessionHistoryItem[]>([]);
   const [privacyOverview, setPrivacyOverview] = useState<PrivacyOverviewResponse | null>(null);
   const [gmailStatus, setGmailStatus] = useState<GmailStatusResponse | null>(null);
+  const [gmailEvents, setGmailEvents] = useState<GmailEventsOverviewResponse | null>(null);
   const [weeklyPlan, setWeeklyPlan] = useState<WeeklyPlanResponse | null>(null);
   const [householdOverview, setHouseholdOverview] = useState<HouseholdOverviewResponse | null>(null);
-  const [operationsDevices, setOperationsDevices] = useState<OperationsDevicesResponse | null>(null);
+  const [haIntegration, setHaIntegration] = useState<HomeAssistantIntegrationSnapshotView | null>(
+    null,
+  );
+  const [smartHomeOverview, setSmartHomeOverview] = useState<SmartHomeOverviewResponse | null>(null);
   const [gatewayStatus, setGatewayStatus] = useState<GatewayStatusResponse | null>(null);
   const [nasStatus, setNasStatus] = useState<NasStatusResponse | null>(null);
   const [companionBriefing, setCompanionBriefing] = useState<HouseholdBriefingResponse | null>(null);
+  const [intelligenceContext, setIntelligenceContext] = useState<ContextEvaluationSummaryView | null>(
+    null,
+  );
   const [briefingHorizon, setBriefingHorizon] = useState<BriefingHorizonChoice>("auto");
   const [companionTurns, setCompanionTurns] = useState<CompanionChatTurn[]>([]);
   const [companionBusy, setCompanionBusy] = useState(false);
-  const [experienceDemo, setExperienceDemo] = useState<ExperienceDemoState | null>(null);
-  const [experienceArch, setExperienceArch] = useState<ExperienceArchitectureResponse | null>(null);
   const [guideOpen, setGuideOpen] = useState(false);
   const [guideMinimized, setGuideMinimized] = useState(false);
   const [guidePresentationMode, setGuidePresentationMode] = useState(false);
   const [guideBusy, setGuideBusy] = useState(false);
   const [guideMessages, setGuideMessages] = useState<GuideMessageItem[]>([]);
+  const [menuOpen, setMenuOpen] = useState(false);
   const [lastBackupResult, setLastBackupResult] = useState<{
     backup_id: string;
     scrubbed_rows: number;
@@ -122,7 +146,6 @@ export function App() {
 
   const [sseConnected, setSseConnected] = useState(false);
   const [sseLastEvent, setSseLastEvent] = useState<string | null>(null);
-  const [liveEvents, setLiveEvents] = useState<LiveStreamEventItem[]>([]);
 
   const [busy, setBusy] = useState(false);
   const [feedback, setFeedback] = useState<string | null>(null);
@@ -136,36 +159,55 @@ export function App() {
   const initialAuthProbeDoneRef = useRef(false);
   const devProbeDoneRef = useRef(false);
   const consecutiveFailuresRef = useRef(0);
-  const viewingDiagnosticsRef = useRef(activeTab === "diagnostics");
-  viewingDiagnosticsRef.current = activeTab === "diagnostics";
+  const viewingDiagnosticsRef = useRef(
+    activeTab === "settings" || preAuthScreen === "diagnostics",
+  );
+  viewingDiagnosticsRef.current = activeTab === "settings" || preAuthScreen === "diagnostics";
+  const authBroadcastRef = useRef<BroadcastChannel | null>(null);
+
+  const publishAuthSync = useCallback((type: "login" | "logout") => {
+    const payload = { type, ts: Date.now() };
+    try {
+      authBroadcastRef.current?.postMessage(payload);
+    } catch {
+      // Ignore closed channel errors.
+    }
+    try {
+      if (typeof window !== "undefined" && window.localStorage) {
+        window.localStorage.setItem("homeguard:auth-sync", JSON.stringify(payload));
+      }
+    } catch {
+      // Ignore storage quota/privacy mode errors.
+    }
+  }, []);
 
   const clearAuthenticatedState = useCallback((expiryNotice?: string) => {
     pollGenRef.current += 1;
     setAuthSession(null);
     setParentSnapshot(null);
     setRoutines([]);
-    setAuditLogs([]);
     setAccounts([]);
     setPendingTotp(null);
     setTotpChallengeRequired(false);
     setSessionsHistory([]);
     setPrivacyOverview(null);
     setGmailStatus(null);
+    setGmailEvents(null);
     setWeeklyPlan(null);
     setHouseholdOverview(null);
-    setOperationsDevices(null);
+    setHaIntegration(null);
+    setSmartHomeOverview(null);
     setGatewayStatus(null);
     setNasStatus(null);
     setCompanionBriefing(null);
+    setIntelligenceContext(null);
     setCompanionTurns([]);
-    setExperienceDemo(null);
-    setExperienceArch(null);
     setGuideMessages([]);
     setGuideOpen(false);
     setLastBackupResult(null);
-    setLiveEvents([]);
     setSseConnected(false);
     setSseLastEvent(null);
+    setPreAuthScreen("signin");
     setFeedback(null);
     if (expiryNotice) {
       setError(expiryNotice);
@@ -228,7 +270,7 @@ export function App() {
       if (err instanceof ApiRequestError && (err.status === 404 || err.status === 405)) {
         devProbeDoneRef.current = true;
         setDevAvailable(false);
-        setActiveTab((prev) => (prev === "diagnostics" ? "home" : prev));
+        setPreAuthScreen((prev) => (prev === "diagnostics" ? "signin" : prev));
       }
     }
     return true;
@@ -267,6 +309,16 @@ export function App() {
         setParentSnapshot(activeSnap);
         setRoutines(routineList);
         setConnectionStatus("connected");
+        void parentClient
+          .getIntelligenceContext()
+          .then((ctx) => {
+            if (pollGenRef.current === startGen) {
+              setIntelligenceContext(ctx);
+            }
+          })
+          .catch(() => {
+            // Optional secondary context gracefully falls back when offline or mocked.
+          });
 
         if (!includeSecondary) {
           return;
@@ -275,7 +327,6 @@ export function App() {
         const secondaryRequests: [
           Promise<SessionHistoryItem[]>,
           Promise<PrivacyOverviewResponse>,
-          Promise<AuditLogSummary[]>?,
           Promise<AccountSummary[]>?,
         ] = [
           parentClient.getSessionsHistory(30),
@@ -283,10 +334,10 @@ export function App() {
         ];
         const canFetchAdmin = me.role === "ADMIN_PARENT" && me.step_up_valid;
         if (canFetchAdmin) {
-          secondaryRequests.push(parentClient.getAuditLogs(50), parentClient.listAccounts());
+          secondaryRequests.push(parentClient.listAccounts());
         }
 
-        const [histRes, privRes, logsRes, acctsRes] = await Promise.allSettled(secondaryRequests);
+        const [histRes, privRes, acctsRes] = await Promise.allSettled(secondaryRequests);
         if (pollGenRef.current !== startGen) {
           return;
         }
@@ -296,15 +347,13 @@ export function App() {
         if (privRes.status === "fulfilled") {
           setPrivacyOverview(privRes.value);
         }
-        if (logsRes && logsRes.status === "fulfilled") {
-          setAuditLogs(logsRes.value as AuditLogSummary[]);
-        }
         if (acctsRes && acctsRes.status === "fulfilled") {
           setAccounts(acctsRes.value as AccountSummary[]);
         }
-        const [hhRes, opsRes, gwRes, brRes] = await Promise.allSettled([
+        const [hhRes, haRes, shRes, gwRes, brRes] = await Promise.allSettled([
           parentClient.getHouseholdOverview(),
-          parentClient.getOperationsDevices(),
+          parentClient.getHomeAssistantStatus(),
+          parentClient.getSmartHomeOverview(),
           parentClient.getGatewayStatus(),
           parentClient.getCompanionBriefing("parent", briefingHorizon),
         ]);
@@ -314,8 +363,11 @@ export function App() {
         if (hhRes.status === "fulfilled") {
           setHouseholdOverview(hhRes.value);
         }
-        if (opsRes.status === "fulfilled") {
-          setOperationsDevices(opsRes.value);
+        if (haRes.status === "fulfilled") {
+          setHaIntegration(haRes.value);
+        }
+        if (shRes.status === "fulfilled") {
+          setSmartHomeOverview(shRes.value);
         }
         if (gwRes.status === "fulfilled") {
           setGatewayStatus(gwRes.value);
@@ -324,8 +376,9 @@ export function App() {
           setCompanionBriefing(brRes.value);
         }
         if (me.role === "ADMIN_PARENT") {
-          const [gStatusRes, gPlanRes, nasRes] = await Promise.allSettled([
+          const [gStatusRes, gEventsRes, gPlanRes, nasRes] = await Promise.allSettled([
             parentClient.getGmailStatus(),
+            parentClient.getGmailEvents(),
             parentClient.getWeeklyPlan(),
             parentClient.getNasStatus(),
           ]);
@@ -334,6 +387,9 @@ export function App() {
           }
           if (gStatusRes.status === "fulfilled") {
             setGmailStatus(gStatusRes.value);
+          }
+          if (gEventsRes.status === "fulfilled") {
+            setGmailEvents(gEventsRes.value);
           }
           if (gPlanRes.status === "fulfilled") {
             setWeeklyPlan(gPlanRes.value);
@@ -389,20 +445,67 @@ export function App() {
     if (typeof window === "undefined") {
       return undefined;
     }
+    const handleSyncEvent = (type: string | undefined) => {
+      if (type === "logout" && wasAuthenticatedRef.current) {
+        wasAuthenticatedRef.current = false;
+        initialAuthProbeDoneRef.current = true;
+        parentClient.setCsrfToken(null);
+        clearAuthenticatedState("Signed out in another tab.");
+      } else if (type === "login" && !wasAuthenticatedRef.current) {
+        initialAuthProbeDoneRef.current = false;
+        wasAuthenticatedRef.current = true;
+        void runCoalescedRefresh(true);
+      }
+    };
+
+    let channel: BroadcastChannel | null = null;
+    if (typeof BroadcastChannel !== "undefined") {
+      channel = new BroadcastChannel("homeguard-auth");
+      authBroadcastRef.current = channel;
+      channel.onmessage = (ev: MessageEvent<{ type?: string }>) => {
+        handleSyncEvent(ev.data?.type);
+      };
+    }
+
+    const onStorage = (ev: StorageEvent) => {
+      if (ev.key !== "homeguard:auth-sync" || !ev.newValue) {
+        return;
+      }
+      try {
+        const parsed = JSON.parse(ev.newValue) as { type?: string };
+        handleSyncEvent(parsed.type);
+      } catch {
+        // Ignore malformed cross-tab messages.
+      }
+    };
+    window.addEventListener("storage", onStorage);
+    return () => {
+      window.removeEventListener("storage", onStorage);
+      if (channel !== null) {
+        channel.close();
+        authBroadcastRef.current = null;
+      }
+    };
+  }, [clearAuthenticatedState, parentClient, runCoalescedRefresh]);
+
+  useEffect(() => {
+    if (typeof window === "undefined") {
+      return undefined;
+    }
     const targetHash = `#/${activeTab}`;
     if (window.location.hash !== targetHash) {
       window.history.replaceState(null, "", targetHash);
     }
+    window.scrollTo({ top: 0, behavior: "auto" });
     const onHashChange = () => {
-      const next = readTabFromHash();
-      setActiveTab(next === "diagnostics" && !devAvailable ? "home" : next);
+      setActiveTab(readTabFromHash());
     };
     window.addEventListener("hashchange", onHashChange);
     return () => window.removeEventListener("hashchange", onHashChange);
-  }, [activeTab, devAvailable]);
+  }, [activeTab]);
 
   const isAuthenticated = authSession !== null;
-  const isViewingDiagnostics = activeTab === "diagnostics";
+  const isViewingDiagnostics = activeTab === "settings" || preAuthScreen === "diagnostics";
 
   useEffect(() => {
     let active = true;
@@ -474,14 +577,6 @@ export function App() {
     const handleEvent = (ev: Event) => {
       const msg = ev as MessageEvent<string>;
       setSseLastEvent(`${msg.type} #${msg.lastEventId || "?"}`);
-      setLiveEvents((prev) => [
-        {
-          id: `${msg.type}-${msg.lastEventId || Date.now()}-${Math.random()}`,
-          eventType: msg.type,
-          receivedAtIso: new Date().toISOString(),
-        },
-        ...prev.slice(0, 24),
-      ]);
       void runCoalescedRefresh(true);
     };
 
@@ -494,6 +589,13 @@ export function App() {
       "RecoveryGateChanged",
       "MicStateChanged",
       "DoorStateChanged",
+      "IntelligenceContextUpdated",
+      "IntelligenceHubUpdated",
+      "SmartHomeUpdated",
+      "HomeAssistantStatusUpdated",
+      "HomeAssistantStateChanged",
+      "GmailIncomingEmail",
+      "GmailNotificationUpdated",
     ];
     for (const name of eventNames) {
       source.addEventListener(name, handleEvent);
@@ -541,25 +643,6 @@ export function App() {
     [refreshParent, refreshSystemAndDev],
   );
 
-  const loadExperienceData = useCallback(async () => {
-    try {
-      const [demoState, arch] = await Promise.all([
-        parentClient.getExperienceDemo(),
-        experienceArch ? Promise.resolve(experienceArch) : parentClient.getExperienceArchitecture(),
-      ]);
-      setExperienceDemo(demoState);
-      setExperienceArch(arch);
-    } catch {
-      // Handled by connection / action feedback banners.
-    }
-  }, [experienceArch, parentClient]);
-
-  useEffect(() => {
-    if (activeTab === "experience" && accountId && !enrollmentPending) {
-      void loadExperienceData();
-    }
-  }, [activeTab, accountId, enrollmentPending, loadExperienceData]);
-
   const askGuide = async (opts: {
     question: string;
     skillLevel: "beginner" | "technical";
@@ -600,7 +683,7 @@ export function App() {
 
   // Allow Diagnostics view explicitly when unauthenticated in DEVELOPMENT mode
   if (authSession === null) {
-    if (devAvailable && activeTab === "diagnostics") {
+    if (devAvailable && preAuthScreen === "diagnostics") {
       return (
         <div className="hg-app-frame">
           <header className="hg-topbar">
@@ -620,7 +703,7 @@ export function App() {
                 <button
                   type="button"
                   className="hg-btn"
-                  onClick={() => setActiveTab("home")}
+                  onClick={() => setPreAuthScreen("signin")}
                 >
                   Back to parent sign-in
                 </button>
@@ -674,6 +757,80 @@ export function App() {
       );
     }
 
+    if (preAuthScreen === "experience") {
+      return (
+        <div className="hg-app-frame">
+          <header className="hg-topbar">
+            <div className="hg-topbar-inner">
+              <div className="hg-brand-row">
+                <div className="hg-brand-cluster">
+                  <span className="hg-logo-mark" aria-hidden="true">
+                    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9">
+                      <path d="M3 10.5L12 3l9 7.5V20a1 1 0 0 1-1 1h-5.5v-6h-5v6H4a1 1 0 0 1-1-1v-9.5z" />
+                    </svg>
+                  </span>
+                  <div>
+                    <div className="hg-brand-name">HOMEGUARD AI</div>
+                    <h1 className="hg-greeting">Product Experience &amp; Hardware Walkthrough</h1>
+                  </div>
+                </div>
+                <div className="hg-header-meta">
+                  {!configError ? (
+                    <button
+                      type="button"
+                      className="hg-btn hg-btn-primary"
+                      disabled={busy}
+                      onClick={() =>
+                        void runAction("Start interactive demo", async () => {
+                          const demoSession = await parentClient.startDemoSession();
+                          initialAuthProbeDoneRef.current = true;
+                          wasAuthenticatedRef.current = true;
+                          setTotpChallengeRequired(false);
+                          setAuthSession(demoSession);
+                          setPreAuthScreen("signin");
+                          setActiveTab("overview");
+                        })
+                      }
+                    >
+                      {busy ? "Preparing demo..." : "Try Demo"}
+                    </button>
+                  ) : null}
+                  <button
+                    type="button"
+                    className="hg-btn hg-btn-ghost"
+                    onClick={() => setPreAuthScreen("signin")}
+                  >
+                    Back to Sign In
+                  </button>
+                </div>
+              </div>
+            </div>
+          </header>
+          <main className="hg-main">
+            <ProductExperienceView
+              isAuthenticated={false}
+              busy={busy}
+              onStartDemo={
+                configError
+                  ? undefined
+                  : () =>
+                      void runAction("Start interactive demo", async () => {
+                        const demoSession = await parentClient.startDemoSession();
+                        initialAuthProbeDoneRef.current = true;
+                        wasAuthenticatedRef.current = true;
+                        setTotpChallengeRequired(false);
+                        setAuthSession(demoSession);
+                        setPreAuthScreen("signin");
+                        setActiveTab("overview");
+                      })
+              }
+              onReturnToSignIn={() => setPreAuthScreen("signin")}
+            />
+          </main>
+        </div>
+      );
+    }
+
     return (
       <SignInView
         busy={busy}
@@ -686,31 +843,39 @@ export function App() {
             initialAuthProbeDoneRef.current = true;
             wasAuthenticatedRef.current = true;
             setTotpChallengeRequired(false);
-            setActiveTab(session.totp_enrollment_pending ? "settings" : "home");
+            setPreAuthScreen("signin");
+            setActiveTab(session.totp_enrollment_pending ? "settings" : "overview");
+            publishAuthSync("login");
           })
         }
+        onStartDemo={
+          configError
+            ? undefined
+            : () =>
+                void runAction("Start interactive demo", async () => {
+                  const demoSession = await parentClient.startDemoSession();
+                  initialAuthProbeDoneRef.current = true;
+                  wasAuthenticatedRef.current = true;
+                  setTotpChallengeRequired(false);
+                  setAuthSession(demoSession);
+                  setPreAuthScreen("signin");
+                  setActiveTab("overview");
+                })
+        }
+        onOpenProductExperience={() => setPreAuthScreen("experience")}
         onResetTotpChallenge={() => {
           setTotpChallengeRequired(false);
           setError(null);
         }}
-        onOpenDiagnostics={devAvailable ? () => setActiveTab("diagnostics") : undefined}
+        onOpenDiagnostics={devAvailable ? () => setPreAuthScreen("diagnostics") : undefined}
       />
     );
   }
 
   const enrollmentLocked = Boolean(authSession.totp_enrollment_pending);
-  const navItems: Array<{ id: DashboardTab; label: string }> = enrollmentLocked
+  const navItems: ReadonlyArray<{ id: DashboardTab; label: string }> = enrollmentLocked
     ? [{ id: "settings", label: "Settings" }]
-    : [
-        { id: "home", label: "Household Overview" },
-        { id: "family", label: "Family" },
-        { id: "routine", label: "Routines & Calendar" },
-        { id: "operations", label: "Home Operations" },
-        { id: "resources", label: "Resources" },
-        { id: "companion", label: "Companion" },
-        { id: "safety", label: "Safety" },
-        { id: "settings", label: "Settings" },
-      ];
+    : PRIMARY_NAV_ITEMS;
 
   const connectionLabel =
     connectionStatus === "connected"
@@ -727,83 +892,457 @@ export function App() {
   );
   const actionsDisabled = busy || connectionStatus === "disconnected";
 
-  return (
-    <div className="hg-app-frame">
-      <header className="hg-topbar">
-        <div className="hg-topbar-inner">
-          <div className="hg-brand-row">
-            <div className="hg-brand-cluster">
-              <span className="hg-logo-mark" aria-hidden="true">
-                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9">
-                  <path d="M3 10.5L12 3l9 7.5V20a1 1 0 0 1-1 1h-5.5v-6h-5v6H4a1 1 0 0 1-1-1v-9.5z" />
-                </svg>
-              </span>
-              <div>
-                <div className="hg-brand-name">HOMEGUARD</div>
-                <h1 className="hg-greeting">{formatGreeting()}, {authSession.username}</h1>
-              </div>
-            </div>
+  const assertHaExecutionVerified = (
+    snapshot: HomeAssistantIntegrationSnapshotView,
+    entityId: string,
+    label: string,
+    explicitStage?: string,
+  ) => {
+    const latest = (snapshot.automation_executions ?? []).find(
+      (ev) => ev.target_entity_id === entityId,
+    );
+    const stage = explicitStage ?? latest?.verification_stage;
+    if (stage && stage !== "STATE_VERIFIED") {
+      throw new Error(
+        latest?.detail ||
+          `${label}: command sent, but state could not be verified (${stage}).`,
+      );
+    }
+  };
 
-            <div className="hg-header-meta">
-              <span
-                className={`hg-status-chip ${
-                  connectionStatus === "connected" ? "hg-status-chip-ok" : "hg-status-chip-warn"
-                }`}
+  const renderHaSection = (surfaceMode: HaSurfaceMode) => (
+    <HomeAssistantSection
+      role={authSession.role}
+      haIntegration={haIntegration}
+      surfaceMode={surfaceMode}
+      stepUpValid={authSession.step_up_valid}
+      totpEnabled={authSession.totp_enabled}
+      busy={actionsDisabled}
+      onConnect={() =>
+        runAction("Connect Home Assistant", async () => {
+          const snap = await parentClient.connectHomeAssistant();
+          setHaIntegration(snap);
+        })
+      }
+      onTestConnection={() =>
+        runAction("Test Home Assistant connection", async () => {
+          const res = await parentClient.testHomeAssistantConnection();
+          setHaIntegration(res.snapshot);
+          if (!res.ok) {
+            throw new Error(res.detail);
+          }
+        })
+      }
+      onSyncEntities={() =>
+        runAction("Synchronize Home Assistant entities", async () => {
+          const snap = await parentClient.syncHomeAssistantEntities();
+          setHaIntegration(snap);
+        })
+      }
+      onDisconnect={() =>
+        runAction("Disconnect Home Assistant", async () => {
+          const snap = await parentClient.disconnectHomeAssistant();
+          setHaIntegration(snap);
+        })
+      }
+      onAllowlistSwitch={(entityId, allowed) =>
+        runAction("Update Home Assistant switch allowlist", async () => {
+          const snap = await parentClient.allowlistHomeAssistantSwitch(entityId, allowed);
+          setHaIntegration(snap);
+        })
+      }
+      onControlSwitch={(entityId, action) =>
+        runAction(`Switch ${entityId} (${action})`, async () => {
+          const res = await parentClient.controlHomeAssistantSwitch(entityId, action);
+          setHaIntegration(res.snapshot);
+          assertHaExecutionVerified(res.snapshot, entityId, `Switch ${entityId}`);
+        })
+      }
+      onAllowlistEntity={(entityId, allowed) =>
+        runAction("Update Home Assistant entity allowlist", async () => {
+          const snap = await parentClient.allowlistHomeAssistantEntity(entityId, allowed);
+          setHaIntegration(snap);
+        })
+      }
+      onAllowlistEntitiesBatch={(entityIds, allowed) =>
+        runAction("Enable Home Assistant household device controls", async () => {
+          const snap = await parentClient.allowlistHomeAssistantEntitiesBatch(entityIds, allowed);
+          setHaIntegration(snap);
+        })
+      }
+      onControlClimate={(entityId, payload) =>
+        runAction(`Climate ${entityId} (${payload.action})`, async () => {
+          const res = await parentClient.controlHomeAssistantClimate(entityId, payload);
+          setHaIntegration(res.snapshot);
+          assertHaExecutionVerified(res.snapshot, entityId, `Climate ${entityId}`);
+        })
+      }
+      onControlLight={(entityId, payload) =>
+        runAction(`Light ${entityId} (${payload.action})`, async () => {
+          const res = await parentClient.controlHomeAssistantLight(entityId, payload);
+          setHaIntegration(res.snapshot);
+          assertHaExecutionVerified(res.snapshot, entityId, `Light ${entityId}`);
+        })
+      }
+      onControlLock={(entityId, payload) =>
+        runAction(`Lock ${entityId} (${payload.action})`, async () => {
+          const res = await parentClient.controlHomeAssistantLock(entityId, payload);
+          setHaIntegration(res.snapshot);
+          assertHaExecutionVerified(
+            res.snapshot,
+            entityId,
+            `Lock ${entityId}`,
+            res.verification_stage,
+          );
+        })
+      }
+      onAcknowledgeSafetyAlert={(alertKey, note) =>
+        runAction("Acknowledge safety alert", async () => {
+          const res = await parentClient.acknowledgeHomeAssistantSafetyAlert(alertKey, note);
+          setHaIntegration(res.snapshot);
+        })
+      }
+      onSaveHaAutomation={(payload) =>
+        runAction(`Save HA automation ${payload.name}`, async () => {
+          const res = await parentClient.saveHomeAssistantAutomation(payload);
+          setHaIntegration(res.snapshot);
+        })
+      }
+      onDeleteHaAutomation={(ruleId) =>
+        runAction("Delete HA automation", async () => {
+          const res = await parentClient.deleteHomeAssistantAutomation(ruleId);
+          setHaIntegration(res.snapshot);
+        })
+      }
+      onRunHaAutomation={(ruleId) =>
+        runAction("Run HA automation", async () => {
+          const res = await parentClient.runHomeAssistantAutomation(ruleId);
+          setHaIntegration(res.snapshot);
+        })
+      }
+      onTriggerHaWorkflow={async (triggerType) => {
+        let workflowSummary = null;
+        await runAction(`Run HA workflow ${triggerType}`, async () => {
+          const res = await parentClient.triggerHomeAssistantWorkflow(triggerType);
+          setHaIntegration(res.snapshot);
+          workflowSummary = res.summary;
+        });
+        return workflowSummary ?? undefined;
+      }}
+      onStepUp={(pw, totp) =>
+        runAction("Identity confirmation", () => parentClient.stepUp(pw, totp))
+      }
+    />
+  );
+
+  const isOverview = activeTab === "overview";
+  const activeNavMeta = navItems.find((item) => item.id === activeTab) ?? navItems[0];
+
+  return (
+    <div className={`hg-app-frame ${isOverview ? "hg-ed-frame-overview" : "hg-ed-frame-workspace"}`}>
+      <header className={`hg-ed-header ${isOverview ? "hg-ed-header-light" : "hg-ed-header-dark"}`}>
+        <div className="hg-ed-header-inner">
+          <div className="hg-ed-header-left">
+            <button
+              type="button"
+              className="hg-ed-brand-btn"
+              onClick={() => {
+                setMenuOpen(false);
+                setActiveTab(enrollmentLocked ? "settings" : "overview");
+              }}
+            >
+              <span className="hg-ed-wordmark">HOMEGUARD</span>
+            </button>
+            <span
+              className={`hg-ed-live-pill ${
+                connectionStatus === "connected" ? "is-connected" : "is-warn"
+              }`}
+              title={`Hub status: ${connectionLabel}`}
+            >
+              <span className="hg-ed-live-dot" aria-hidden="true" />
+              <span>{connectionLabel}</span>
+            </span>
+            {authSession.is_demo ? (
+              <span className="hg-ed-demo-tag">Simulated Demo</span>
+            ) : null}
+          </div>
+
+          <div className="hg-ed-header-right">
+            {!enrollmentLocked &&
+            (parentSnapshot?.emergency_active ||
+              parentSnapshot?.help_active ||
+              (haIntegration?.safety_alerts ?? []).some((a) => a.status === "ACTIVE")) ? (
+              <button
+                type="button"
+                className="hg-ed-header-alert"
+                onClick={() => setActiveTab("safety")}
               >
-                <span className="hg-status-dot" aria-hidden="true" />
-                <span>{connectionLabel}</span>
-              </span>
-              <span className="hg-status-chip">
+                Alert
+              </button>
+            ) : null}
+            <button
+              type="button"
+              className="hg-ed-header-link"
+              disabled={busy}
+              onClick={() =>
+                void runAction("Sign out", async () => {
+                  setMenuOpen(false);
+                  wasAuthenticatedRef.current = false;
+                  initialAuthProbeDoneRef.current = true;
+                  await parentClient.logout();
+                  clearAuthenticatedState();
+                  publishAuthSync("logout");
+                })
+              }
+            >
+              Sign out
+            </button>
+            <button
+              type="button"
+              className={`hg-ed-menu-toggle ${menuOpen ? "is-open" : ""}`}
+              aria-label={menuOpen ? "Close navigation menu" : "Open navigation menu"}
+              aria-expanded={menuOpen}
+              onClick={() => setMenuOpen((prev) => !prev)}
+            >
+              <span />
+              <span />
+            </button>
+          </div>
+        </div>
+      </header>
+
+      {menuOpen ? (
+        <div
+          className="hg-ed-menu-overlay"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Primary household navigation"
+        >
+          <div className="hg-ed-menu-inner">
+            <div className="hg-ed-menu-meta">
+              <span className="hg-ed-eyebrow">
+                {formatGreeting()}, {authSession.username} ·{" "}
                 {authSession.role === "ADMIN_PARENT" ? "Admin Parent" : "Caregiver"}
               </span>
               <button
                 type="button"
-                className="hg-btn hg-btn-ghost"
+                className="hg-ed-text-link"
+                onClick={() => setMenuOpen(false)}
+              >
+                Close ×
+              </button>
+            </div>
+            <nav className="hg-ed-menu-nav" aria-label="Full navigation">
+              {navItems.map((item, idx) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  className={`hg-ed-menu-item ${activeTab === item.id ? "is-active" : ""}`}
+                  aria-current={activeTab === item.id ? "page" : undefined}
+                  onClick={() => {
+                    setActiveTab(item.id);
+                    setMenuOpen(false);
+                  }}
+                >
+                  <span className="hg-ed-menu-num">0{idx + 1}</span>
+                  <span className="hg-ed-menu-label">{item.label}</span>
+                  <span className="hg-ed-menu-arrow" aria-hidden="true">→</span>
+                </button>
+              ))}
+            </nav>
+            <div className="hg-ed-menu-footer">
+              <span>HOMEGUARD AI — The Intelligent Sanctuary</span>
+              <span>Local-first · 0s audio retention · Encrypted on-device</span>
+            </div>
+          </div>
+        </div>
+      ) : null}
+
+      <main className={isOverview ? "hg-ed-main-overview" : "hg-main"}>
+        {!isOverview ? (
+          <div className="hg-ed-workspace-intro">
+            <button
+              type="button"
+              className="hg-ed-text-link"
+              onClick={() => setActiveTab("overview")}
+            >
+              ← Overview
+            </button>
+            <h1 className="hg-ed-workspace-title">{activeNavMeta.label}</h1>
+          </div>
+        ) : null}
+        {authSession.is_demo ? (
+          <section
+            className={`hg-ed-demo-strip ${isOverview ? "is-light" : ""}`}
+            aria-label="Interactive demo controls"
+          >
+            <div className="hg-ed-demo-inner">
+              <div>
+                <p className="hg-ed-eyebrow" style={{ marginBottom: "0.15rem" }}>
+                  Interactive Demo Mode · Isolated Sample Household
+                </p>
+                <span className="hg-small">
+                  Simulated data only — no real hardware or credentials connected.
+                </span>
+              </div>
+              <div style={{ display: "flex", gap: "0.55rem", flexWrap: "wrap" }}>
+                <button
+                  type="button"
+                  className="hg-btn hg-btn-sm"
+                  disabled={busy}
+                  onClick={() =>
+                    void runAction("Reset demo data", async () => {
+                      const resetSession = await parentClient.resetDemoSession();
+                      setAuthSession(resetSession);
+                    })
+                  }
+                >
+                  Reset Demo
+                </button>
+                <button
+                  type="button"
+                  className="hg-btn hg-btn-sm"
+                  disabled={busy}
+                  onClick={() =>
+                    void runAction("Exit demo", async () => {
+                      wasAuthenticatedRef.current = false;
+                      initialAuthProbeDoneRef.current = true;
+                      await parentClient.logout();
+                      clearAuthenticatedState();
+                    })
+                  }
+                >
+                  Exit Demo
+                </button>
+              </div>
+            </div>
+            <p className="hg-small" style={{ marginBottom: "0.75rem" }}>
+              Sample household data only — no real accounts, physical SwitchBot hardware, or
+              external notifications are connected. Every trigger flows through HOMEGUARD&apos;s
+              real deterministic FSM and Contextual Intelligence Engine.
+            </p>
+            <div style={{ display: "flex", gap: "0.5rem", flexWrap: "wrap" }}>
+              <button
+                type="button"
+                className="hg-btn hg-btn-primary"
                 disabled={busy}
                 onClick={() =>
-                  void runAction("Sign out", async () => {
-                    wasAuthenticatedRef.current = false;
-                    initialAuthProbeDoneRef.current = true;
-                    await parentClient.logout();
-                    clearAuthenticatedState();
+                  void runAction("Simulate door opening", async () => {
+                    const res = await parentClient.runPublicDemoAction("simulate_door_open");
+                    setIntelligenceContext(res.context);
                   })
                 }
               >
-                Sign out
+                Simulate Door Opening
+              </button>
+              <button
+                type="button"
+                className="hg-btn"
+                disabled={busy}
+                onClick={() =>
+                  void runAction("Child confirmed arrival", async () => {
+                    const res = await parentClient.runPublicDemoAction("confirm_child");
+                    setIntelligenceContext(res.context);
+                  })
+                }
+              >
+                Child Confirmed Arrival
+              </button>
+              <button
+                type="button"
+                className="hg-btn hg-btn-ok"
+                disabled={busy}
+                onClick={() =>
+                  void runAction("Parent confirm arrival", async () => {
+                    const res = await parentClient.runPublicDemoAction("confirm_parent");
+                    setIntelligenceContext(res.context);
+                  })
+                }
+              >
+                Parent Confirm
+              </button>
+              <button
+                type="button"
+                className="hg-btn"
+                disabled={busy}
+                onClick={() =>
+                  void runAction("Simulate voice task completion", async () => {
+                    const res = await parentClient.runPublicDemoAction("complete_task_voice");
+                    setIntelligenceContext(res.context);
+                  })
+                }
+              >
+                Complete Task (Voice)
+              </button>
+              <button
+                type="button"
+                className="hg-btn"
+                disabled={busy}
+                onClick={() =>
+                  void runAction("Trigger device disconnection", async () => {
+                    const res = await parentClient.runPublicDemoAction("disconnect_device");
+                    setIntelligenceContext(res.context);
+                  })
+                }
+              >
+                Trigger Device Disconnection
+              </button>
+              <button
+                type="button"
+                className="hg-btn"
+                disabled={busy}
+                onClick={() =>
+                  void runAction("Reconnect simulated device", async () => {
+                    const res = await parentClient.runPublicDemoAction("reconnect_device");
+                    setIntelligenceContext(res.context);
+                  })
+                }
+              >
+                Reconnect Device
+              </button>
+              <button
+                type="button"
+                className="hg-btn"
+                disabled={busy}
+                onClick={() =>
+                  void runAction("Trigger night routine lighting", async () => {
+                    const res = await parentClient.runPublicDemoAction("trigger_night_routine");
+                    setIntelligenceContext(res.context);
+                  })
+                }
+              >
+                Night Routine Dimming
+              </button>
+              <button
+                type="button"
+                className="hg-btn"
+                disabled={busy}
+                onClick={() =>
+                  void runAction("Disconnect hallway smart light", async () => {
+                    const res = await parentClient.runPublicDemoAction("smart_home_disconnect");
+                    setIntelligenceContext(res.context);
+                  })
+                }
+              >
+                Disconnect Smart Light
+              </button>
+              <button
+                type="button"
+                className="hg-btn"
+                disabled={busy}
+                onClick={() =>
+                  void runAction("Reconnect hallway smart light", async () => {
+                    const res = await parentClient.runPublicDemoAction("smart_home_reconnect");
+                    setIntelligenceContext(res.context);
+                  })
+                }
+              >
+                Reconnect Smart Light
               </button>
             </div>
-          </div>
+          </section>
+        ) : null}
 
-          <nav className="hg-nav" aria-label="Primary household navigation">
-            {navItems.map((item) => (
-              <button
-                key={item.id}
-                type="button"
-                className={`hg-nav-btn ${activeTab === item.id ? "hg-nav-btn-active" : ""}`}
-                aria-current={activeTab === item.id ? "page" : undefined}
-                onClick={() => setActiveTab(item.id)}
-              >
-                {item.label}
-              </button>
-            ))}
-
-            {!enrollmentLocked && devAvailable ? (
-              <button
-                type="button"
-                className={`hg-nav-btn hg-nav-btn-diag ${
-                  activeTab === "diagnostics" ? "hg-nav-btn-active" : ""
-                }`}
-                aria-current={activeTab === "diagnostics" ? "page" : undefined}
-                onClick={() => setActiveTab("diagnostics")}
-              >
-                Diagnostics
-              </button>
-            ) : null}
-          </nav>
-        </div>
-      </header>
-
-      <main className="hg-main">
         {connectionStatus === "disconnected" ? (
           <div className="hg-alert-banner hg-alert-banner-warn" role="alert" style={{ marginBottom: "1rem" }}>
             <span>
@@ -833,7 +1372,7 @@ export function App() {
           </div>
         ) : null}
 
-        {activeTab === "home" ? (
+        {activeTab === "overview" ? (
           <HomeView
             snapshot={parentSnapshot}
             routines={routines}
@@ -842,6 +1381,8 @@ export function App() {
             householdOverview={householdOverview}
             gatewayStatus={gatewayStatus}
             briefing={companionBriefing}
+            haIntegration={haIntegration}
+            intelligenceContext={intelligenceContext}
             busy={actionsDisabled}
             stale={snapshotStale}
             onConfirmArrival={(sid) =>
@@ -850,75 +1391,214 @@ export function App() {
             onAckEmergency={(aid) =>
               void runAction("Silence alarm", () => parentClient.ackEmergency(aid))
             }
+            onDecideAction={(actionId, decision) =>
+              void runAction(
+                decision === "APPROVE" ? "Approve parent intervention" : "Reject intervention",
+                async () => {
+                  const res = await parentClient.decideOrchestratedAction(actionId, decision);
+                  setIntelligenceContext(res.context);
+                },
+              )
+            }
+            onDecideException={(exceptionId, decision) =>
+              void runAction("Update household exception", async () => {
+                const res = await parentClient.decideHouseholdException(exceptionId, decision);
+                setIntelligenceContext(res.context);
+              })
+            }
             onNavigate={setActiveTab}
           />
-        ) : activeTab === "family" ? (
-          <FamilyView
+        ) : activeTab === "security" ? (
+          <div className="hg-stack">
+            {renderHaSection("security")}
+          </div>
+        ) : activeTab === "environment" ? (
+          renderHaSection("environment")
+        ) : activeTab === "devices" ? (
+          <SmartHomeView
             role={authSession.role}
-            overview={householdOverview}
+            overview={smartHomeOverview}
+            haIntegration={haIntegration}
+            parentSnapshot={parentSnapshot}
+            onAskCompanion={async (message) => {
+              const res = await parentClient.companionChat(message, "parent");
+              return res.reply;
+            }}
+            stepUpValid={authSession.step_up_valid}
+            totpEnabled={authSession.totp_enabled}
             busy={actionsDisabled}
-            onUpdateHousehold={(payload) =>
-              runAction("Update household profile", () =>
-                parentClient.updateHouseholdProfile(payload),
-              )
+            onSyncDevices={() =>
+              runAction("Sync smart-home devices", async () => {
+                const [nextSh, nextHa] = await Promise.all([
+                  parentClient.syncSmartHomeDevices(),
+                  parentClient.getHomeAssistantStatus().catch(() => null),
+                ]);
+                setSmartHomeOverview(nextSh);
+                if (nextHa !== null) {
+                  setHaIntegration(nextHa);
+                }
+              })
             }
-            onAddMember={(payload) =>
-              runAction(`Add family member ${payload.display_name}`, () =>
-                parentClient.addFamilyMember(payload),
-              )
+            onConnectHomeAssistant={() =>
+              runAction("Connect Home Assistant", async () => {
+                const snap = await parentClient.connectHomeAssistant();
+                setHaIntegration(snap);
+              })
             }
-            onRemoveMember={(memberId) =>
-              void runAction("Remove family member", () =>
-                parentClient.removeFamilyMember(memberId),
-              )
+            onTestHomeAssistant={() =>
+              runAction("Test Home Assistant connection", async () => {
+                const res = await parentClient.testHomeAssistantConnection();
+                setHaIntegration(res.snapshot);
+                if (!res.ok) {
+                  throw new Error(res.detail);
+                }
+              })
             }
-            onCreateAnnouncement={(payload) =>
-              runAction("Post household announcement", () =>
-                parentClient.createAnnouncement(payload),
-              )
+            onSyncHomeAssistant={() =>
+              runAction("Synchronize Home Assistant entities", async () => {
+                const snap = await parentClient.syncHomeAssistantEntities();
+                setHaIntegration(snap);
+              })
             }
-            onAddDate={(payload) =>
-              runAction("Add important date", () => parentClient.addImportantDate(payload))
+            onDisconnectHomeAssistant={() =>
+              runAction("Disconnect Home Assistant", async () => {
+                const snap = await parentClient.disconnectHomeAssistant();
+                setHaIntegration(snap);
+              })
             }
-          />
-        ) : activeTab === "operations" ? (
-          <OperationsView
-            role={authSession.role}
-            operations={operationsDevices}
-            busy={actionsDisabled}
-            devAvailable={devAvailable}
-            onControlDevice={(entityId, action, value) =>
-              void runAction(`Control ${entityId}`, () =>
-                parentClient.controlOperationDevice(entityId, action, value),
-              )
+            onAllowlistHaSwitch={(entityId, allowed) =>
+              runAction("Update Home Assistant switch allowlist", async () => {
+                const snap = await parentClient.allowlistHomeAssistantSwitch(entityId, allowed);
+                setHaIntegration(snap);
+              })
             }
-            onCreateMaintenance={(payload) =>
-              runAction("Add maintenance reminder", () =>
-                parentClient.createMaintenanceReminder(payload),
-              )
+            onControlHaSwitch={(entityId, action) =>
+              runAction(`Switch ${entityId} (${action})`, async () => {
+                const res = await parentClient.controlHomeAssistantSwitch(entityId, action);
+                setHaIntegration(res.snapshot);
+                assertHaExecutionVerified(res.snapshot, entityId, `Switch ${entityId}`);
+              })
             }
-            onCompleteMaintenance={(id) =>
-              void runAction("Complete maintenance reminder", () =>
-                parentClient.completeMaintenanceReminder(id),
-              )
+            onAllowlistHaEntity={(entityId, allowed) =>
+              runAction("Update Home Assistant entity allowlist", async () => {
+                const snap = await parentClient.allowlistHomeAssistantEntity(entityId, allowed);
+                setHaIntegration(snap);
+              })
             }
-            onOpenDiagnostics={() => setActiveTab("diagnostics")}
-          />
-        ) : activeTab === "resources" ? (
-          <ResourcesView
-            role={authSession.role}
-            resources={householdOverview?.resources ?? []}
-            busy={actionsDisabled}
-            onAddResource={(payload) =>
-              runAction(`Save resource ${payload.name}`, () => parentClient.upsertResource(payload))
+            onAllowlistHaEntitiesBatch={(entityIds, allowed) =>
+              runAction("Enable Home Assistant household device controls", async () => {
+                const snap = await parentClient.allowlistHomeAssistantEntitiesBatch(entityIds, allowed);
+                setHaIntegration(snap);
+              })
             }
-            onAdjustQuantity={(id, delta) =>
-              void runAction("Adjust resource quantity", () =>
-                parentClient.adjustResource(id, delta),
-              )
+            onControlHaClimate={(entityId, payload) =>
+              runAction(`Climate ${entityId} (${payload.action})`, async () => {
+                const res = await parentClient.controlHomeAssistantClimate(entityId, payload);
+                setHaIntegration(res.snapshot);
+                assertHaExecutionVerified(res.snapshot, entityId, `Climate ${entityId}`);
+              })
             }
-            onDeleteResource={(id) =>
-              void runAction("Remove resource item", () => parentClient.deleteResource(id))
+            onControlHaLight={(entityId, payload) =>
+              runAction(`Light ${entityId} (${payload.action})`, async () => {
+                const res = await parentClient.controlHomeAssistantLight(entityId, payload);
+                setHaIntegration(res.snapshot);
+                assertHaExecutionVerified(res.snapshot, entityId, `Light ${entityId}`);
+              })
+            }
+            onControlHaLock={(entityId, payload) =>
+              runAction(`Lock ${entityId} (${payload.action})`, async () => {
+                const res = await parentClient.controlHomeAssistantLock(entityId, payload);
+                setHaIntegration(res.snapshot);
+                assertHaExecutionVerified(
+                  res.snapshot,
+                  entityId,
+                  `Lock ${entityId}`,
+                  res.verification_stage,
+                );
+              })
+            }
+            onAcknowledgeHaSafetyAlert={(alertKey, note) =>
+              runAction("Acknowledge safety alert", async () => {
+                const res = await parentClient.acknowledgeHomeAssistantSafetyAlert(alertKey, note);
+                setHaIntegration(res.snapshot);
+              })
+            }
+            onSaveHaAutomation={(payload) =>
+              runAction(`Save HA automation ${payload.name}`, async () => {
+                const res = await parentClient.saveHomeAssistantAutomation(payload);
+                setHaIntegration(res.snapshot);
+              })
+            }
+            onDeleteHaAutomation={(ruleId) =>
+              runAction("Delete HA automation", async () => {
+                const res = await parentClient.deleteHomeAssistantAutomation(ruleId);
+                setHaIntegration(res.snapshot);
+              })
+            }
+            onRunHaAutomation={(ruleId) =>
+              runAction("Run HA automation", async () => {
+                const res = await parentClient.runHomeAssistantAutomation(ruleId);
+                setHaIntegration(res.snapshot);
+              })
+            }
+            onTriggerHaWorkflow={async (triggerType) => {
+              let workflowSummary = null;
+              await runAction(`Run HA workflow ${triggerType}`, async () => {
+                const res = await parentClient.triggerHomeAssistantWorkflow(triggerType);
+                setHaIntegration(res.snapshot);
+                workflowSummary = res.summary;
+              });
+              return workflowSummary ?? undefined;
+            }}
+            onStepUp={(pw, totp) =>
+              runAction("Identity confirmation", () => parentClient.stepUp(pw, totp))
+            }
+            onCommandDevice={(deviceId, payload) =>
+              runAction("Update smart-home device", async () => {
+                const res = await parentClient.commandSmartDevice(deviceId, payload);
+                setSmartHomeOverview(res.overview);
+              })
+            }
+            onControlRoomLighting={(room, payload) =>
+              runAction(`Control lighting in ${room}`, async () => {
+                const res = await parentClient.controlRoomLighting(room, payload);
+                setSmartHomeOverview(res.overview);
+              })
+            }
+            onClearManualOverride={(deviceId) =>
+              runAction("Resume scheduled automation", async () => {
+                const res = await parentClient.clearSmartDeviceOverride(deviceId);
+                setSmartHomeOverview(res.overview);
+              })
+            }
+            onUpdateDevicePermissions={(deviceId, payload) =>
+              runAction("Update smart device permissions", async () => {
+                const res = await parentClient.updateSmartDevicePermissions(deviceId, payload);
+                setSmartHomeOverview(res.overview);
+              })
+            }
+            onUpdateRoomPermissions={(room, payload) =>
+              runAction(`Update permissions for ${room}`, async () => {
+                const res = await parentClient.updateSmartRoomPermissions(room, payload);
+                setSmartHomeOverview(res.overview);
+              })
+            }
+            onToggleAutomationRule={(ruleId, enabled) =>
+              runAction(enabled ? "Enable smart automation" : "Disable smart automation", async () => {
+                const res = await parentClient.updateSmartAutomationRule(ruleId, { enabled });
+                setSmartHomeOverview(res.overview);
+              })
+            }
+            onTriggerAutomation={(triggerType) =>
+              runAction(`Run ${triggerType} automation`, async () => {
+                const res = await parentClient.triggerSmartAutomation(triggerType);
+                setSmartHomeOverview(res.overview);
+              })
+            }
+            onRegisterDevice={(payload) =>
+              runAction(`Register ${payload.name}`, async () => {
+                await parentClient.registerSmartDevice(payload);
+              })
             }
           />
         ) : activeTab === "companion" ? (
@@ -938,9 +1618,13 @@ export function App() {
                 .catch(() => undefined);
             }}
             onApplyRecommendation={async (kind, payload, label) => {
-              await runAction(`Confirm recommendation: ${label}`, () =>
-                parentClient.applyCompanionRecommendation(kind, payload),
-              );
+              await runAction(`Confirm recommendation: ${label}`, async () => {
+                await parentClient.applyCompanionRecommendation(kind, payload);
+                if (kind === "HA_DEVICE_CONTROL") {
+                  const snap = await parentClient.getHomeAssistantStatus();
+                  setHaIntegration(snap);
+                }
+              });
             }}
             onSendMessage={async (message, audience) => {
               setCompanionBusy(true);
@@ -978,11 +1662,13 @@ export function App() {
               void runAction("Delete memory", () => parentClient.deleteMemory(id))
             }
           />
-        ) : activeTab === "routine" ? (
-          <RoutineView
+        ) : activeTab === "automations" ? (
+          <div className="hg-stack">
+            <RoutineView
             role={authSession.role}
             snapshot={parentSnapshot}
             routines={routines}
+            intelligenceContext={intelligenceContext}
             busy={actionsDisabled}
             stale={snapshotStale}
             onPauseSession={(sid) =>
@@ -1028,15 +1714,34 @@ export function App() {
             }
             stepUpValid={authSession.step_up_valid}
             gmailStatus={gmailStatus}
+            gmailEvents={gmailEvents}
             weeklyPlan={weeklyPlan}
             onStartGmailOAuth={async () => {
               let result: { authorization_url: string; state: string } | undefined;
-              await runAction("Prepare Gmail read-only authorization", async () => {
+              await runAction("Prepare Gmail authorization", async () => {
                 const res = await parentClient.startGmailOAuth();
                 result = { authorization_url: res.authorization_url, state: res.state };
               });
               return result;
             }}
+            onAddTrustedSender={(payload) =>
+              runAction(`Approve trusted email ${payload.email_address}`, async () => {
+                const res = await parentClient.addGmailTrustedSender(payload);
+                setGmailEvents(res.events);
+              })
+            }
+            onRemoveTrustedSender={(email) =>
+              runAction(`Remove trusted email ${email}`, async () => {
+                const res = await parentClient.removeGmailTrustedSender(email);
+                setGmailEvents(res.events);
+              })
+            }
+            onSendGmailNotification={(payload) =>
+              runAction(`Send alert to ${payload.recipient_email}`, async () => {
+                const res = await parentClient.sendGmailNotification(payload);
+                setGmailEvents(res.events);
+              })
+            }
             onCompleteGmailOAuth={(code, state) =>
               runAction("Complete Gmail authorization", () =>
                 parentClient.completeGmailOAuthCallback(code, state),
@@ -1072,76 +1777,52 @@ export function App() {
             onCompleteChore={(choreId) =>
               void runAction("Complete chore", () => parentClient.completeChore(choreId))
             }
-          />
-        ) : activeTab === "safety" ? (
-          <SafetyView
-            authSession={authSession}
-            snapshot={parentSnapshot}
-            busy={actionsDisabled}
-            stale={snapshotStale}
-            onAckEmergency={(aid) =>
-              void runAction("Silence alarm", () => parentClient.ackEmergency(aid))
-            }
-            onClearEmergency={(aid) =>
-              void runAction("Clear emergency", () => parentClient.clearEmergency(aid))
-            }
-            onAuthorizeRecovery={() =>
-              void runAction("Authorize storage recovery", () => parentClient.authorizeRecovery())
-            }
-            onStepUp={(pw, totp) =>
-              void runAction("Identity confirmation", () => parentClient.stepUp(pw, totp))
-            }
-            onOpenActivity={() => setActiveTab("activity")}
-          />
-        ) : activeTab === "activity" ? (
-          <ActivityView
-            authSession={authSession}
-            auditLogs={auditLogs}
-            liveEvents={liveEvents}
-            busy={actionsDisabled}
-            onRefresh={() => void runCoalescedRefresh(true)}
-            onStepUp={(pw, totp) =>
-              void runAction("Identity confirmation", () => parentClient.stepUp(pw, totp))
-            }
-          />
-        ) : activeTab === "experience" ? (
-          <ExperienceCentreView
-            demoState={experienceDemo}
-            architecture={experienceArch}
-            busy={actionsDisabled}
-            onRunDemoAction={(action, utterance) =>
-              void runAction(`Experience demo: ${action}`, async () => {
-                try {
-                  const next = await parentClient.runExperienceDemoAction(action, utterance);
-                  setExperienceDemo(next);
-                } catch (err) {
-                  await loadExperienceData();
-                  throw err;
-                }
+            onSaveStepRule={(stepId, payload) =>
+              runAction("Update step dependency rule", async () => {
+                const res = await parentClient.upsertStepRule(stepId, payload);
+                setIntelligenceContext(res.context);
               })
             }
-            onOpenGuide={(opts) => {
-              setGuideOpen(true);
-              setGuideMinimized(false);
-              if (opts?.presentationMode !== undefined) {
-                setGuidePresentationMode(opts.presentationMode);
-              }
-              if (opts?.initialQuestion) {
-                void askGuide({
-                  question: opts.initialQuestion,
-                  skillLevel: "beginner",
-                  presentationMode: Boolean(opts.presentationMode),
-                });
-              } else if (opts?.presentationMode) {
-                void askGuide({
-                  question: "Client Presentation Mode",
-                  skillLevel: "beginner",
-                  presentationMode: true,
-                });
-              }
-            }}
           />
-        ) : activeTab === "settings" || enrollmentLocked ? (
+          {renderHaSection("automations")}
+        </div>
+        ) : activeTab === "safety" ? (
+          <div className="hg-stack">
+            <SafetyView
+              authSession={authSession}
+              snapshot={parentSnapshot}
+              intelligenceContext={intelligenceContext}
+              busy={actionsDisabled}
+              stale={snapshotStale}
+              onAckEmergency={(aid) =>
+                void runAction("Silence alarm", () => parentClient.ackEmergency(aid))
+              }
+              onClearEmergency={(aid) =>
+                void runAction("Clear emergency", () => parentClient.clearEmergency(aid))
+              }
+              onAuthorizeRecovery={() =>
+                void runAction("Authorize storage recovery", () => parentClient.authorizeRecovery())
+              }
+              onDecideAction={(actionId, decision) =>
+                void runAction("Process parent intervention", async () => {
+                  const res = await parentClient.decideOrchestratedAction(actionId, decision);
+                  setIntelligenceContext(res.context);
+                })
+              }
+              onDecideException={(exceptionId, decision, note) =>
+                void runAction("Update household exception", async () => {
+                  const res = await parentClient.decideHouseholdException(exceptionId, decision, note);
+                  setIntelligenceContext(res.context);
+                })
+              }
+              onStepUp={(pw, totp) =>
+                void runAction("Identity confirmation", () => parentClient.stepUp(pw, totp))
+              }
+              onOpenActivity={() => setActiveTab("safety")}
+            />
+            {renderHaSection("safety")}
+          </div>
+        ) : (
           <SettingsView
             authSession={authSession}
             snapshot={parentSnapshot}
@@ -1153,9 +1834,17 @@ export function App() {
             gmailStatus={gmailStatus}
             gatewayStatus={gatewayStatus}
             nasStatus={nasStatus}
+            haBackupState={haIntegration?.environment?.backup_manager_state ?? null}
+            intelligencePolicy={intelligenceContext?.policy ?? null}
             pendingTotp={pendingTotp}
             lastBackupResult={lastBackupResult}
             busy={actionsDisabled}
+            onUpdatePolicy={(payload) =>
+              runAction("Update household policy", async () => {
+                const res = await parentClient.updateHouseholdPolicy(payload);
+                setIntelligenceContext(res.context);
+              })
+            }
             onCreateRoutine={(payload) =>
               runAction(`Create routine ${payload.name}`, () =>
                 parentClient.createRoutine(payload),
@@ -1175,7 +1864,7 @@ export function App() {
                 parentClient.executeHouseholdCleanup(payload),
               )
             }
-            onNavigateTab={(tab) => setActiveTab(tab)}
+            onNavigateTab={(tab) => setActiveTab(CANONICAL_TAB_MAP[tab] ?? "overview")}
             onDisconnectGmail={() =>
               void runAction("Disconnect Gmail & delete local Gmail data", () =>
                 parentClient.disconnectGmail(true),
@@ -1261,42 +1950,60 @@ export function App() {
                 initialAuthProbeDoneRef.current = true;
                 await parentClient.logout();
                 clearAuthenticatedState();
+                publishAuthSync("logout");
               })
             }
+            integrationsPanel={
+              !enrollmentLocked ? (
+                <div className="hg-stack">
+                  {renderHaSection("integrations")}
+                  {devAvailable ? (
+                    <details className="hg-sh-tech-drawer">
+                      <summary>
+                        <span>
+                          <strong>Development Simulator &amp; Hub Diagnostics</strong>
+                        </span>
+                      </summary>
+                      <div style={{ marginTop: "0.85rem" }}>
+                        <DiagnosticsView
+                          devSnapshot={devSnapshot}
+                          parentSnapshot={parentSnapshot}
+                          readiness={readiness}
+                          connectionStatus={connectionStatus}
+                          sseConnected={sseConnected}
+                          sseLastEvent={sseLastEvent}
+                          busy={actionsDisabled}
+                          actions={{
+                            onSimulateDoorOpen: () => void runAction("Simulate door opening", () => devClient.simulateDoorOpen()),
+                            onSendDoorHeartbeat: () => void runAction("Send door heartbeat", () => devClient.sendDoorHeartbeat()),
+                            onResetCooldown: () => void runAction("Reset cooldown", () => devClient.resetDemoCooldown()),
+                            onConfirmChild: () => void runAction("Child confirmation", () => devClient.confirmArrivalChild()),
+                            onDismissArrival: () => void runAction("Adult dismissal", () => devClient.dismissArrival()),
+                            onCompleteTask: () => void runAction("Complete current task", () => devClient.completeCurrentTask()),
+                            onSimulateVoiceTurn: (utterance, opts) =>
+                              void runAction("Voice task turn", () =>
+                                devClient.simulateVoiceTurn({
+                                  utterance,
+                                  simulate_silence: opts?.simulate_silence,
+                                }),
+                              ),
+                            onRequestHelp: () => void runAction("Help request", () => devClient.requestHelp()),
+                            onResolveHelp: () => void runAction("Resolve Help", () => devClient.resolveHelp()),
+                            onEscalateHelp: () => void runAction("Help escalation", () => devClient.escalateHelp()),
+                            onTriggerEmergency: () => void runAction("Emergency trigger", () => devClient.triggerEmergency()),
+                            onAcknowledgeEmergency: () =>
+                              void runAction("Silence emergency alarm", () => devClient.acknowledgeEmergency()),
+                            onRefresh: () => void refreshSystemAndDev(),
+                          }}
+                        />
+                      </div>
+                    </details>
+                  ) : null}
+                </div>
+              ) : undefined
+            }
           />
-        ) : devAvailable ? (
-          <DiagnosticsView
-            devSnapshot={devSnapshot}
-            parentSnapshot={parentSnapshot}
-            readiness={readiness}
-            connectionStatus={connectionStatus}
-            sseConnected={sseConnected}
-            sseLastEvent={sseLastEvent}
-            busy={actionsDisabled}
-            actions={{
-              onSimulateDoorOpen: () => void runAction("Simulate door opening", () => devClient.simulateDoorOpen()),
-              onSendDoorHeartbeat: () => void runAction("Send door heartbeat", () => devClient.sendDoorHeartbeat()),
-              onResetCooldown: () => void runAction("Reset cooldown", () => devClient.resetDemoCooldown()),
-              onConfirmChild: () => void runAction("Child confirmation", () => devClient.confirmArrivalChild()),
-              onDismissArrival: () => void runAction("Adult dismissal", () => devClient.dismissArrival()),
-              onCompleteTask: () => void runAction("Complete current task", () => devClient.completeCurrentTask()),
-              onSimulateVoiceTurn: (utterance, opts) =>
-                void runAction("Voice task turn", () =>
-                  devClient.simulateVoiceTurn({
-                    utterance,
-                    simulate_silence: opts?.simulate_silence,
-                  }),
-                ),
-              onRequestHelp: () => void runAction("Help request", () => devClient.requestHelp()),
-              onResolveHelp: () => void runAction("Resolve Help", () => devClient.resolveHelp()),
-              onEscalateHelp: () => void runAction("Help escalation", () => devClient.escalateHelp()),
-              onTriggerEmergency: () => void runAction("Emergency trigger", () => devClient.triggerEmergency()),
-              onAcknowledgeEmergency: () =>
-                void runAction("Silence emergency alarm", () => devClient.acknowledgeEmergency()),
-              onRefresh: () => void refreshSystemAndDev(),
-            }}
-          />
-        ) : null}
+        )}
       </main>
 
       {!enrollmentLocked ? (
@@ -1315,13 +2022,7 @@ export function App() {
           onClose={() => setGuideOpen(false)}
           onAsk={askGuide}
           onTogglePresentationMode={setGuidePresentationMode}
-          onRunGuidedDemoAction={(action) => {
-            setActiveTab("experience");
-            void runAction(`Guided Experience demo: ${action}`, async () => {
-              const next = await parentClient.runExperienceDemoAction(action);
-              setExperienceDemo(next);
-            });
-          }}
+          onRunGuidedDemoAction={() => setActiveTab("overview")}
         />
       ) : null}
     </div>

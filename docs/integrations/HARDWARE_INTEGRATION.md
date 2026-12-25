@@ -12,8 +12,11 @@ The current application composition wires `SimulatorAdapter`. The simulator exer
 |---|---|
 | Door adapter protocol | Implemented |
 | Door simulator | Implemented for development/test |
-| Physical smart-door adapter | Not verified in this repository |
-| SwitchBot API integration | Not implemented/verified in this repository |
+| Home Assistant REST + WebSocket bridge | Implemented (`HomeAssistantLocalClient`, `HomeAssistantIntegrationService`, REST `/api/states`, `/api/services/switch/*`, WS `state_changed`) |
+| Home Assistant Meross MSS110 (Meross LAN) | Implemented via HA `switch.*` discovery & parent-allowlisted ON/OFF control (`HOMEGUARD_HA_ENABLED`, `HOMEGUARD_HA_BASE_URL`, `HOMEGUARD_HA_TOKEN`, `HOMEGUARD_HA_MEROSS_ENTITY_ID`) |
+| Home Assistant SwitchBot PoC adapter | Implemented (`HomeAssistantDoorAdapter`, REST + WS, monitoring-only default) — see [SWITCHBOT_HOME_ASSISTANT_INTEGRATION.md](SWITCHBOT_HOME_ASSISTANT_INTEGRATION.md) |
+| Simulated SwitchBot Lock Ultra | Implemented (`SimulatedSwitchBotLockUltra` + local HA template entity) |
+| Physical SwitchBot Lock Ultra BLE validation | Pending physical hardware commissioning on client Mac mini |
 | Button protocol/simulator | Implemented for development/test |
 | Physical emergency button | Not verified |
 | Speech/audio adapter interfaces | Present (`ports.py`, `buffers.py`) |
@@ -86,3 +89,14 @@ This remains a prototype boundary: production microphone hardware wiring, contin
 ## Hardware test gate
 
 A physical integration is not complete until it has documented hardware identity, threat/failure analysis, credential handling, event normalization, reconnect behavior, test evidence and an explicit statement of which physical facts its signals can establish.
+
+## Home Assistant (macOS UTM VM) + Meross MSS110 Setup
+
+1. Ensure the Home Assistant UTM VM is running on macOS and reachable on your private LAN/host subnet (e.g. `http://192.168.64.3`).
+2. Pair the Meross MSS110 smart Wi-Fi plug locally with Home Assistant via **Meross LAN** (HOMEGUARD never stores Meross cloud passwords or device keys).
+3. In Home Assistant, generate a **Long-Lived Access Token** and place the local settings in a gitignored `.env` / `.env.ha.local` file:
+   - `HOMEGUARD_HA_ENABLED=true`
+   - `HOMEGUARD_HA_BASE_URL=http://192.168.64.3`
+   - `HOMEGUARD_HA_TOKEN=<long-lived-access-token>`
+   - `HOMEGUARD_HA_MEROSS_ENTITY_ID=<discovered-switch-entity-id>` (optional; can be discovered from `/api/integrations/home-assistant/switches` or pinned explicitly)
+4. Start the backend (`uv run --offline python -m homeguard.app`), sign in as `ADMIN_PARENT`, verify **Step-Up Authentication**, allowlist the discovered `switch.*` entity if not already pinned in env, and issue explicit ON/OFF actions through `/api/integrations/home-assistant/switches/{entity_id}/control` or the dashboard Operations / Smart Home panels.

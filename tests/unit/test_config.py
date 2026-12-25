@@ -223,3 +223,36 @@ def test_cors_allowed_origins_comma_separated_trimming_and_validation(
     monkeypatch.setenv("HOMEGUARD_CORS_ALLOWED_ORIGINS", "http://homeguard-roan.vercel.app")
     with pytest.raises(ConfigurationError, match="must use https://"):
         load_settings(None)
+
+
+def test_dotenv_defaults_load_gmail_without_overriding_os_env(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Local .env populates unset HOMEGUARD_* keys (including Gmail) except in TEST mode."""
+    env_file = tmp_path / ".env"
+    env_file.write_text(
+        "HOMEGUARD_GMAIL__CLIENT_ID=dotenv-client-id.apps.googleusercontent.com\n"
+        "HOMEGUARD_GMAIL__REDIRECT_URI=http://127.0.0.1:5173/api/integrations/gmail/callback\n"
+        "HOMEGUARD_HOME_ASSISTANT__BASE_URL=http://10.0.0.5\n",
+        encoding="utf-8",
+    )
+    monkeypatch.delenv("HOMEGUARD_GMAIL__CLIENT_ID", raising=False)
+    monkeypatch.delenv("HOMEGUARD_GMAIL__REDIRECT_URI", raising=False)
+    monkeypatch.setenv("HOMEGUARD_HOME_ASSISTANT__BASE_URL", "http://192.168.64.3")
+    monkeypatch.setenv("HOMEGUARD_ENV", "development")
+    monkeypatch.setenv("HOMEGUARD_ENV_FILE", str(env_file))
+
+    settings = load_settings(None)
+    assert settings.gmail.oauth_configured is True
+    assert settings.gmail.client_id == "dotenv-client-id.apps.googleusercontent.com"
+    assert settings.gmail.redirect_uri == "http://127.0.0.1:5173/api/integrations/gmail/callback"
+    # Explicit OS environment variable always wins over .env
+    assert settings.home_assistant.base_url == "http://192.168.64.3"
+
+    # Under TEST mode, .env is intentionally skipped for test isolation
+    monkeypatch.delenv("HOMEGUARD_GMAIL__CLIENT_ID", raising=False)
+    monkeypatch.setenv("HOMEGUARD_ENV", "test")
+    test_settings = load_settings(None)
+    assert test_settings.gmail.oauth_configured is False
+

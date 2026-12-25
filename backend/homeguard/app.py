@@ -26,9 +26,17 @@ from homeguard.adapters.door import (
     DeferredAdapterConfig,
     DeferredClientDoorAdapter,
     DoorAdapterPort,
+    DoorEvent,
+    HomeAssistantDoorAdapter,
     SimulatorAdapter,
 )
-from homeguard.adapters.home_assistant import HomeAssistantAdapter
+from homeguard.adapters.door.home_assistant_adapter import DoorDeviceTelemetry
+from homeguard.adapters.home_assistant import (
+    HomeAssistantAdapter,
+    HomeAssistantIntegrationService,
+    HomeAssistantNormalizedEvent,
+    HomeAssistantWorkflowEngine,
+)
 from homeguard.adapters.speech import (
     LocalAudioPlaybackAdapter,
     MacOSNativeSTTProvider,
@@ -43,18 +51,40 @@ from homeguard.api.dev_simulator import router as dev_simulator_router
 from homeguard.api.events import EventBus
 from homeguard.api.events import router as events_router
 from homeguard.api.experience import router as experience_router
+from homeguard.api.gmail import integrations_router as gmail_integrations_router
 from homeguard.api.gmail import router as gmail_router
 from homeguard.api.health import RuntimeStatus
 from homeguard.api.health import router as health_router
+from homeguard.api.home_assistant import router as home_assistant_integrations_router
 from homeguard.api.household import router as household_router
+from homeguard.api.intelligence import router as intelligence_router
+from homeguard.api.intelligence_hub import router as intelligence_hub_router
+from homeguard.api.life_planner import router as life_planner_router
 from homeguard.api.parent import router as parent_router
+from homeguard.api.smarthome import router as smarthome_router
 from homeguard.companion import CompanionService, OllamaClient
 from homeguard.config import HomeguardSettings, configure_logging, load_settings
 from homeguard.config.logging import log_diagnostic
 from homeguard.domain.enums import EnvironmentMode
-from homeguard.experience import ExperienceDemoManager, HomeguardGuideService
+from homeguard.experience import (
+    DemoSessionAsgiMiddleware,
+    ExperienceDemoManager,
+    HomeguardGuideService,
+    PublicDemoManager,
+)
 from homeguard.gateway import IntegrationGateway
-from homeguard.gmail import GmailOAuthClient, GmailRepository, GmailSyncService
+from homeguard.gmail import (
+    GmailNotificationService,
+    GmailOAuthClient,
+    GmailRepository,
+    GmailSyncService,
+)
+from homeguard.intelligence import ContextualIntelligenceEngine
+from homeguard.intelligence_hub import (
+    IntelligenceHubRepository,
+    UnifiedIntelligenceHubService,
+)
+from homeguard.life_planner import LifePlannerService
 from homeguard.orchestrator import ArrivalController, OperationalRecoveryCoordinator
 from homeguard.persistence import (
     AuthRepository,
@@ -62,6 +92,7 @@ from homeguard.persistence import (
     DekRotationManager,
     DevLocalKeyProvider,
     DoorEventRepository,
+    IntelligenceRepository,
     KeyProvider,
     PersistenceError,
     PrimaryWriterCoordinator,
@@ -80,6 +111,15 @@ from homeguard.persistence.household_repository import HouseholdRepository
 from homeguard.persistence.nas_storage import QnapNasStorageService
 from homeguard.safety import SafetyCoordinator
 from homeguard.security import AuthSessionStore, LoginRateLimiter, hash_password
+from homeguard.smarthome import (
+    HomeAssistantSmartHomeAdapter,
+    MatterSmartHomeAdapter,
+    SimulatedSmartHomeAdapter,
+    SmartDeviceRegistry,
+    SmartDeviceRepository,
+    SmartHomeAutomationEngine,
+    SmartHomeController,
+)
 from homeguard.tasks import (
     DeterministicRoutineRunner,
     ReminderScheduler,
@@ -103,6 +143,7 @@ def create_app(
     db_usage_provider: Callable[[int], float] | None = None,
     backup_usage_provider: Callable[[int], float] | None = None,
     staging_usage_provider: Callable[[int], float] | None = None,
+    enable_public_demo: bool = True,
 ) -> FastAPI:
     """Construct the FastAPI app with validated settings, startup recovery, & monitor task."""
     resolved_settings = settings if settings is not None else load_settings()
@@ -126,10 +167,12 @@ def create_app(
         application.state.storage_monitor_task = None
         ephemeral_dir: tempfile.TemporaryDirectory[str] | None = None
         monitor_task: asyncio.Task[None] | None = None
+        gmail_sync_task: asyncio.Task[None] | None = None
         monitor_async_lock = asyncio.Lock()
         door_adapter: DoorAdapterPort | None = None
         button_adapter: ButtonSimulator | None = None
         resolved_arrival_controller: ArrivalController | None = None
+        resolved_intel_engine: ContextualIntelligenceEngine | None = None
         stt_provider: STTProvider | None = None
 
         try:
@@ -330,6 +373,14 @@ def create_app(
                 oauth_client=resolved_gmail_oauth,
                 repository=resolved_gmail_repo,
                 gateway=resolved_gateway,
+                event_bus=application.state.event_bus,
+            )
+            resolved_gmail_notifier = GmailNotificationService(
+                settings=resolved_settings.gmail,
+                oauth_client=resolved_gmail_oauth,
+                repository=resolved_gmail_repo,
+                gateway=resolved_gateway,
+                event_bus=application.state.event_bus,
             )
             resolved_household_repo = HouseholdRepository(
                 db_path=db_path,
@@ -449,6 +500,19 @@ def create_app(
                 caregiver_policy=resolved_settings.caregiver_policy,
             )
             resolved_arrival_controller.attach_safety_coordinator(resolved_safety_coordinator)
+            resolved_intel_repo = IntelligenceRepository(
+                db_path=db_path,
+                key_provider=resolved_provider,
+                writer_coordinator=coordinator,
+            )
+            resolved_arrival_controller.attach_step_block_checker(
+                lambda sid, step_id: resolved_intel_repo.check_step_completion_allowed(
+                    session_repo=resolved_session_repo,
+                    session_id=sid,
+                    step_id=step_id,
+                    emergency_active=resolved_safety_coordinator.is_emergency_active,
+                )
+            )
             resolved_arrival_controller.initialize()
             resolved_scheduler.reconcile_startup()
             resolved_voice_coordinator = VoiceTaskCoordinator(
@@ -457,10 +521,13 @@ def create_app(
                 safety_coordinator=resolved_safety_coordinator,
             )
             application.state.auth_repository = resolved_auth_repo
+            application.state.auth_session_store.attach_persistence(resolved_auth_repo)
+            application.state.intelligence_repository = resolved_intel_repo
             application.state.integration_gateway = resolved_gateway
             application.state.gmail_repository = resolved_gmail_repo
             application.state.gmail_oauth_client = resolved_gmail_oauth
             application.state.gmail_sync_service = resolved_gmail_sync
+            application.state.gmail_notification_service = resolved_gmail_notifier
             application.state.household_repository = resolved_household_repo
             application.state.home_assistant_adapter = resolved_ha_adapter
             application.state.companion_service = resolved_companion_svc
@@ -480,7 +547,7 @@ def create_app(
             application.state.voice_coordinator = resolved_voice_coordinator
 
             if (
-                resolved_settings.adapters.door_provider == "deferred_client"
+                resolved_settings.adapters.door_provider in {"deferred_client", "home_assistant"}
                 or resolved_settings.is_dev_simulator_enabled
             ):
                 door_repository = DoorEventRepository(
@@ -488,7 +555,58 @@ def create_app(
                     key_provider=resolved_provider,
                     writer_coordinator=coordinator,
                 )
-                if resolved_settings.adapters.door_provider == "deferred_client":
+                if resolved_settings.adapters.door_provider == "home_assistant":
+                    ha_door_adapter = HomeAssistantDoorAdapter(
+                        settings=resolved_settings.home_assistant,
+                        gateway=resolved_gateway,
+                        debounce_ms=resolved_settings.adapters.door_debounce_ms,
+                        cooldown_seconds=resolved_settings.adapters.door_reentry_cooldown_seconds,
+                        repository=door_repository,
+                    )
+
+                    def _publish_ha_door_status(tel: DoorDeviceTelemetry) -> None:
+                        application.state.event_bus.publish(
+                            "DoorStateChanged",
+                            {
+                                "adapter_id": tel.adapter_id,
+                                "entity_id": tel.entity_id,
+                                "lock_state": tel.lock_state,
+                                "door_state": tel.door_state.value,
+                                "connection_status": tel.connection_status,
+                                "health_state": tel.health_state.value,
+                                "source": tel.source,
+                                "stale": tel.stale,
+                            },
+                        )
+                        if resolved_intel_engine is not None:
+                            with suppress(RuntimeError):
+                                asyncio.get_running_loop().create_task(
+                                    resolved_intel_engine.evaluate_context(trigger="ha_telemetry")
+                                )
+
+                    def _publish_ha_door_event(ev: DoorEvent) -> None:
+                        application.state.event_bus.publish(
+                            "DoorStateChanged",
+                            {
+                                "adapter_id": ev.source_adapter,
+                                "event_type": ev.event_type.value,
+                                "door_state": ev.door_state.value,
+                                "occurred_at_utc": ev.occurred_at_utc.isoformat(),
+                            },
+                        )
+
+                    ha_door_adapter.subscribe_status(_publish_ha_door_status)
+                    ha_door_adapter.subscribe_events(_publish_ha_door_event)
+                    door_adapter = ha_door_adapter
+                    resolved_arrival_controller.attach_door_adapter(ha_door_adapter)
+                    active_ctx_sid, _, _ = resolved_arrival_controller.get_safety_context()
+                    if active_ctx_sid is not None:
+                        ha_door_adapter.cooldown.set_active_session(
+                            ha_door_adapter.default_door_id,
+                            True,
+                        )
+                    await ha_door_adapter.start()
+                elif resolved_settings.adapters.door_provider == "deferred_client":
                     deferred_adapter = DeferredClientDoorAdapter(
                         config=DeferredAdapterConfig(
                             debounce_ms=resolved_settings.adapters.door_debounce_ms,
@@ -517,6 +635,19 @@ def create_app(
                         ),
                         repository=door_repository,
                     )
+
+                    def _publish_sim_door_event(ev: DoorEvent) -> None:
+                        application.state.event_bus.publish(
+                            "DoorStateChanged",
+                            {
+                                "adapter_id": ev.source_adapter,
+                                "event_type": ev.event_type.value,
+                                "door_state": ev.door_state.value,
+                                "occurred_at_utc": ev.occurred_at_utc.isoformat(),
+                            },
+                        )
+
+                    sim_adapter.subscribe_events(_publish_sim_door_event)
                     door_adapter = sim_adapter
                     resolved_arrival_controller.attach_door_adapter(sim_adapter)
                     active_ctx_sid, _, _ = resolved_arrival_controller.get_safety_context()
@@ -538,6 +669,162 @@ def create_app(
                     resolved_arrival_controller.attach_button_adapter(button_adapter)
                     await button_adapter.start()
                     application.state.button_adapter = button_adapter
+
+            resolved_smart_repo = SmartDeviceRepository(
+                db_path=db_path,
+                key_provider=resolved_provider,
+                writer_coordinator=coordinator,
+            )
+            resolved_smart_repo.ensure_default_automations(enabled_by_default=False)
+            ha_sh_adapter = HomeAssistantSmartHomeAdapter(
+                settings=resolved_settings.home_assistant,
+                gateway=resolved_gateway,
+            )
+            matter_sh_adapter = MatterSmartHomeAdapter(
+                settings=resolved_settings.matter,
+                gateway=resolved_gateway,
+            )
+            ha_live_mode = bool(
+                resolved_settings.home_assistant.enabled
+                and resolved_settings.home_assistant.base_url
+                and resolved_settings.home_assistant.base_url.strip()
+                and resolved_settings.home_assistant.token is not None
+                and resolved_settings.home_assistant.token.get_secret_value().strip()
+            )
+            sim_enabled_for_smarthome = (
+                resolved_settings.is_dev_simulator_enabled and not ha_live_mode
+            )
+            sim_sh_adapter = SimulatedSmartHomeAdapter(
+                enabled=sim_enabled_for_smarthome,
+            )
+            resolved_smart_registry = SmartDeviceRegistry(
+                repository=resolved_smart_repo,
+                adapters=[ha_sh_adapter, matter_sh_adapter, sim_sh_adapter],
+            )
+            with suppress(Exception):
+                await resolved_smart_registry.sync_all()
+            resolved_smart_ctrl = SmartHomeController(
+                repository=resolved_smart_repo,
+                registry=resolved_smart_registry,
+                event_bus=application.state.event_bus,
+            )
+            resolved_smart_auto = SmartHomeAutomationEngine(
+                controller=resolved_smart_ctrl,
+                intelligence_repo=resolved_intel_repo,
+            )
+            application.state.smart_home_repository = resolved_smart_repo
+            application.state.smart_home_registry = resolved_smart_registry
+            application.state.smart_home_controller = resolved_smart_ctrl
+            application.state.smart_home_automation = resolved_smart_auto
+            application.state.smart_home_sim_adapter = (
+                sim_sh_adapter if sim_enabled_for_smarthome else None
+            )
+
+            resolved_intel_engine = ContextualIntelligenceEngine(
+                intelligence_repo=resolved_intel_repo,
+                session_repo=resolved_session_repo,
+                arrival_controller=resolved_arrival_controller,
+                safety_coordinator=resolved_safety_coordinator,
+                reminder_scheduler=resolved_scheduler,
+                reminder_repo=resolved_reminder_repo,
+                door_repo=getattr(application.state, "door_repository", None),
+                ha_adapter=resolved_ha_adapter,
+                smart_home_automation=resolved_smart_auto,
+                gmail_repo=resolved_gmail_repo,
+                gmail_notifier=resolved_gmail_notifier,
+                app_state=application.state,
+                event_bus=application.state.event_bus,
+                runtime_status=runtime,
+            )
+            async def _scheduled_gmail_sync_loop() -> None:
+                interval = float(resolved_settings.gmail.sync_interval_seconds)
+                while True:
+                    await asyncio.sleep(interval)
+                    if bool(getattr(runtime, "shutting_down", False)):
+                        return
+                    with suppress(Exception):
+                        accounts = await asyncio.to_thread(
+                            resolved_gmail_repo.get_connected_admin_accounts
+                        )
+                        for acct_id, _ in accounts:
+                            if bool(getattr(runtime, "shutting_down", False)):
+                                return
+                            with suppress(Exception):
+                                await asyncio.to_thread(
+                                    resolved_gmail_sync.sync_recent_messages,
+                                    account_id=acct_id,
+                                )
+
+            gmail_sync_task = asyncio.create_task(
+                _scheduled_gmail_sync_loop(),
+                name="homeguard-gmail-scheduled-sync",
+            )
+            application.state.gmail_sync_task = gmail_sync_task
+            if door_adapter is not None and hasattr(door_adapter, "subscribe_events"):
+                async def _on_door_intel(ev: DoorEvent) -> None:
+                    assert resolved_intel_engine is not None
+                    await resolved_intel_engine.on_door_event(ev)
+
+                door_adapter.subscribe_events(_on_door_intel)
+            resolved_hub_repo = IntelligenceHubRepository(
+                db_path=db_path,
+                key_provider=resolved_provider,
+                writer_coordinator=coordinator,
+            )
+            application.state.intelligence_hub_repository = resolved_hub_repo
+
+            async def _on_ha_normalized_event(_ev: HomeAssistantNormalizedEvent) -> None:
+                if resolved_intel_engine is not None:
+                    await resolved_intel_engine.evaluate_context(trigger="ha_state_changed")
+
+            resolved_ha_integration = HomeAssistantIntegrationService(
+                settings=resolved_settings.home_assistant,
+                gateway=resolved_gateway,
+                smart_repo=resolved_smart_repo,
+                event_bus=application.state.event_bus,
+                on_normalized_event=_on_ha_normalized_event,
+            )
+            resolved_ha_workflows = HomeAssistantWorkflowEngine(
+                ha_integration=resolved_ha_integration,
+                smart_repo=resolved_smart_repo,
+                session_repo=resolved_session_repo,
+                timezone_name_fn=lambda: (
+                    resolved_household_repo.ensure_default_household().timezone_name
+                ),
+            )
+            application.state.home_assistant_workflows = resolved_ha_workflows
+            resolved_companion_svc.attach_ha_integration(resolved_ha_integration)
+            resolved_hub_service = UnifiedIntelligenceHubService(
+                hub_repo=resolved_hub_repo,
+                household_repo=resolved_household_repo,
+                gmail_repo=resolved_gmail_repo,
+                gmail_notifier=resolved_gmail_notifier,
+                ha_integration=resolved_ha_integration,
+                event_bus=application.state.event_bus,
+            )
+            resolved_gmail_sync.attach_intelligence_hub(
+                resolved_hub_service,
+                timezone_provider=lambda: (
+                    resolved_household_repo.ensure_default_household().timezone_name
+                ),
+            )
+            application.state.intelligence_hub = resolved_hub_service
+            application.state.life_planner = LifePlannerService(
+                household_repo=resolved_household_repo,
+                hub_repo=resolved_hub_repo,
+                hub_service=resolved_hub_service,
+            )
+            application.state.home_assistant_integration = resolved_ha_integration
+            if resolved_ha_integration.is_configured:
+                with suppress(RuntimeError):
+                    asyncio.get_running_loop().create_task(
+                        resolved_ha_integration.connect(),
+                        name="homeguard-ha-startup-connect",
+                    )
+
+            application.state.intelligence_engine = resolved_intel_engine
+            await resolved_intel_engine.evaluate_startup_recovery()
+            await resolved_intel_engine.start_periodic(interval_seconds=15.0)
 
         except Exception as exc:
             err_code = (
@@ -573,6 +860,9 @@ def create_app(
         finally:
             runtime.shutting_down = True
             runtime.ready = False
+            if resolved_intel_engine is not None:
+                with suppress(Exception):
+                    await resolved_intel_engine.stop()
             if isinstance(stt_provider, MacOSNativeSTTProvider):
                 with suppress(Exception):
                     stt_provider.cancel()
@@ -585,14 +875,26 @@ def create_app(
             if door_adapter is not None:
                 with suppress(Exception):
                     await door_adapter.stop()
+            ha_int_svc = getattr(application.state, "home_assistant_integration", None)
+            if isinstance(ha_int_svc, HomeAssistantIntegrationService):
+                with suppress(Exception):
+                    await ha_int_svc.disconnect()
             if monitor_task is not None and not monitor_task.done():
                 monitor_task.cancel()
                 with suppress(asyncio.CancelledError):
                     await monitor_task
+            if gmail_sync_task is not None and not gmail_sync_task.done():
+                gmail_sync_task.cancel()
+                with suppress(asyncio.CancelledError):
+                    await gmail_sync_task
             exp_mgr = getattr(application.state, "experience_manager", None)
             if isinstance(exp_mgr, ExperienceDemoManager):
                 with suppress(Exception):
                     await exp_mgr.close()
+            pub_demo_mgr = getattr(application.state, "public_demo_manager", None)
+            if isinstance(pub_demo_mgr, PublicDemoManager):
+                with suppress(Exception):
+                    await pub_demo_mgr.close_all()
             if ephemeral_dir is not None:
                 with suppress(Exception):
                     ephemeral_dir.cleanup()
@@ -621,9 +923,17 @@ def create_app(
     app.state.gmail_repository = None
     app.state.gmail_oauth_client = None
     app.state.gmail_sync_service = None
+    app.state.gmail_notification_service = None
+    app.state.gmail_sync_task = None
     app.state.household_repository = None
     app.state.home_assistant_adapter = None
+    app.state.home_assistant_integration = None
     app.state.companion_service = None
+    app.state.smart_home_repository = None
+    app.state.smart_home_registry = None
+    app.state.smart_home_controller = None
+    app.state.smart_home_automation = None
+    app.state.smart_home_sim_adapter = None
     app.state.auth_session_store = AuthSessionStore(
         idle_timeout_sec=float(resolved_settings.security.session_idle_timeout_sec),
         max_lifetime_sec=float(resolved_settings.security.session_max_lifetime_sec),
@@ -647,8 +957,18 @@ def create_app(
     app.state.door_repository = None
     app.state.door_adapter = None
     app.state.button_adapter = None
+    app.state.intelligence_repository = None
+    app.state.intelligence_engine = None
+    app.state.intelligence_hub_repository = None
+    app.state.intelligence_hub = None
+    app.state.life_planner = None
     app.state.experience_manager = ExperienceDemoManager()
     app.state.guide_service = HomeguardGuideService()
+    app.state.public_demo_manager = (
+        PublicDemoManager(app_factory=create_app, base_settings=resolved_settings)
+        if enable_public_demo
+        else None
+    )
 
     @app.middleware("http")
     async def request_audit_middleware(
@@ -698,7 +1018,13 @@ def create_app(
     app.include_router(parent_router)
     app.include_router(experience_router)
     app.include_router(gmail_router)
+    app.include_router(gmail_integrations_router)
+    app.include_router(home_assistant_integrations_router)
     app.include_router(household_router)
+    app.include_router(intelligence_router)
+    app.include_router(intelligence_hub_router)
+    app.include_router(life_planner_router)
+    app.include_router(smarthome_router)
     if resolved_settings.is_dev_simulator_enabled:
         app.include_router(dev_simulator_router)
 
@@ -712,6 +1038,9 @@ def create_app(
         @app.get("/", include_in_schema=False)
         async def serve_built_frontend_root() -> FileResponse:
             return FileResponse(index_file)
+
+    if enable_public_demo:
+        app.add_middleware(DemoSessionAsgiMiddleware, outer_app=app)
 
     if resolved_settings.security.cors_allowed_origins:
         app.add_middleware(

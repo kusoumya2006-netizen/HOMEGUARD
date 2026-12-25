@@ -1,15 +1,26 @@
 import { useState } from "react";
 import { describeFsmState } from "./formatters.ts";
-import type { ActiveParentSnapshot, ParentAuthSession } from "./types.ts";
+import type {
+  ActiveParentSnapshot,
+  ContextEvaluationSummaryView,
+  ParentAuthSession,
+} from "./types.ts";
 
 export interface SafetyViewProps {
   authSession: ParentAuthSession;
   snapshot: ActiveParentSnapshot | null;
+  intelligenceContext?: ContextEvaluationSummaryView | null;
   busy: boolean;
   stale?: boolean;
   onAckEmergency: (alertId: string) => void;
   onClearEmergency: (alertId: string) => void;
   onAuthorizeRecovery: () => void;
+  onDecideAction?: (actionId: string, decision: "APPROVE" | "REJECT") => void;
+  onDecideException?: (
+    exceptionId: string,
+    decision: "ACKNOWLEDGED" | "RESOLVED" | "DISMISSED",
+    note?: string,
+  ) => void;
   onStepUp: (password: string, totpCode: string) => void;
   onOpenActivity?: () => void;
 }
@@ -17,11 +28,14 @@ export interface SafetyViewProps {
 export function SafetyView({
   authSession,
   snapshot,
+  intelligenceContext = null,
   busy,
   stale = false,
   onAckEmergency,
   onClearEmergency,
   onAuthorizeRecovery,
+  onDecideAction,
+  onDecideException,
   onStepUp,
   onOpenActivity,
 }: SafetyViewProps) {
@@ -227,6 +241,126 @@ export function SafetyView({
           ) : null}
         </section>
       </div>
+
+      {/* Proactive household exceptions & parent interventions */}
+      {intelligenceContext ? (
+        <section className="hg-card" aria-label="Household exception center">
+          <div className="hg-card-header">
+            <div>
+              <p className="hg-eyebrow">Proactive Exception Engine</p>
+              <h2 className="hg-card-title">Household exceptions &amp; interventions</h2>
+            </div>
+            <span
+              className={
+                intelligenceContext.open_exceptions.length > 0
+                  ? "hg-badge hg-badge-warn"
+                  : "hg-badge hg-badge-ok"
+              }
+            >
+              {intelligenceContext.open_exceptions.length} active
+            </span>
+          </div>
+
+          {intelligenceContext.open_exceptions.length === 0 ? (
+            <p className="hg-muted">No open arrival, routine, or system exceptions detected.</p>
+          ) : (
+            <div className="hg-task-stack">
+              {intelligenceContext.open_exceptions.map((ex) => (
+                <div key={ex.id} className="hg-task-card">
+                  <div className="hg-task-top">
+                    <strong>
+                      [{ex.category}] {ex.code}
+                    </strong>
+                    <div style={{ display: "flex", gap: "0.35rem" }}>
+                      <span className="hg-badge">{ex.status}</span>
+                      <span
+                        className={
+                          ex.severity === "CRITICAL" || ex.severity === "HIGH"
+                            ? "hg-badge hg-badge-critical"
+                            : "hg-badge hg-badge-warn"
+                        }
+                      >
+                        {ex.severity}
+                      </span>
+                    </div>
+                  </div>
+                  <p className="hg-small">{ex.reason}</p>
+                  <p className="hg-small">Recommended action: {ex.recommended_action}</p>
+                  {onDecideException ? (
+                    <div className="hg-actions">
+                      {ex.status === "OPEN" ? (
+                        <button
+                          type="button"
+                          className="hg-btn"
+                          disabled={busy}
+                          onClick={() => onDecideException(ex.id, "ACKNOWLEDGED")}
+                        >
+                          Acknowledge
+                        </button>
+                      ) : null}
+                      <button
+                        type="button"
+                        className="hg-btn hg-btn-ok"
+                        disabled={busy}
+                        onClick={() => onDecideException(ex.id, "RESOLVED", "parent_resolved")}
+                      >
+                        Resolve
+                      </button>
+                      <button
+                        type="button"
+                        className="hg-btn hg-btn-ghost"
+                        disabled={busy}
+                        onClick={() => onDecideException(ex.id, "DISMISSED", "parent_dismissed")}
+                      >
+                        Dismiss
+                      </button>
+                    </div>
+                  ) : null}
+                </div>
+              ))}
+            </div>
+          )}
+
+          {intelligenceContext.recent_actions.some((a) => a.status === "PENDING_APPROVAL") ? (
+            <div className="hg-task-stack" style={{ marginTop: "0.85rem" }}>
+              <p className="hg-eyebrow" style={{ marginBottom: 0 }}>
+                Pending Parent Interventions
+              </p>
+              {intelligenceContext.recent_actions
+                .filter((a) => a.status === "PENDING_APPROVAL")
+                .map((action) => (
+                  <div key={action.id} className="hg-task-card">
+                    <div className="hg-task-top">
+                      <strong>{action.action_type}</strong>
+                      <span className="hg-badge hg-badge-warn">{action.status}</span>
+                    </div>
+                    <div className="hg-small">{action.trigger_condition}</div>
+                    {onDecideAction ? (
+                      <div className="hg-actions">
+                        <button
+                          type="button"
+                          className="hg-btn hg-btn-ok"
+                          disabled={busy}
+                          onClick={() => onDecideAction(action.id, "APPROVE")}
+                        >
+                          Approve arrival
+                        </button>
+                        <button
+                          type="button"
+                          className="hg-btn hg-btn-danger"
+                          disabled={busy}
+                          onClick={() => onDecideAction(action.id, "REJECT")}
+                        >
+                          Reject arrival
+                        </button>
+                      </div>
+                    ) : null}
+                  </div>
+                ))}
+            </div>
+          ) : null}
+        </section>
+      ) : null}
 
       {/* Step-up re-authentication */}
       {isAdmin && !authSession.step_up_valid ? (

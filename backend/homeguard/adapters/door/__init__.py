@@ -19,6 +19,10 @@ from homeguard.adapters.door.health import (
     DEFAULT_HEARTBEAT_TIMEOUT_SEC,
     AdapterHeartbeatWatchdog,
 )
+from homeguard.adapters.door.home_assistant_adapter import (
+    DoorDeviceTelemetry,
+    HomeAssistantDoorAdapter,
+)
 from homeguard.adapters.door.models import (
     AdapterHealthReport,
     AdapterHealthState,
@@ -41,6 +45,13 @@ from homeguard.adapters.door.reconnect import (
     ReconnectExhaustedError,
 )
 from homeguard.adapters.door.simulator import SimulatorAdapter
+from homeguard.adapters.door.switchbot_simulator import (
+    SIMULATED_SWITCHBOT_SOURCE,
+    SimulatedSwitchBotLockUltra,
+    SwitchBotLockState,
+    SwitchBotSimEvent,
+    SwitchBotSimSnapshot,
+)
 
 __all__ = [
     "ADAPTER_DEFAULTS",
@@ -57,6 +68,7 @@ __all__ = [
     "DoorAdapterError",
     "DoorAdapterPort",
     "DoorConditioningDecision",
+    "DoorDeviceTelemetry",
     "DoorEvent",
     "DoorEventConditioningPipeline",
     "DoorEventDeduplicator",
@@ -67,10 +79,16 @@ __all__ = [
     "DoorPersistencePort",
     "DoorPhysicalState",
     "ExponentialBackoffReconnectController",
+    "HomeAssistantDoorAdapter",
     "MAX_DEBOUNCE_MS",
     "MIN_DEBOUNCE_MS",
     "ReconnectExhaustedError",
+    "SIMULATED_SWITCHBOT_SOURCE",
+    "SimulatedSwitchBotLockUltra",
     "SimulatorAdapter",
+    "SwitchBotLockState",
+    "SwitchBotSimEvent",
+    "SwitchBotSimSnapshot",
     "normalize_raw_door_payload",
 ]
 

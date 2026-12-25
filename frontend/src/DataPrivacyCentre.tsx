@@ -143,7 +143,7 @@ export function DataPrivacyCentre({
               className="hg-btn hg-btn-sm"
               onClick={() => onNavigateTab("routine")}
             >
-              Manage steps
+              Open Automations
             </button>
           ) : null}
         </div>
@@ -248,7 +248,7 @@ export function DataPrivacyCentre({
               className="hg-btn hg-btn-sm"
               onClick={() => onNavigateTab("activity")}
             >
-              View audit timeline
+              Open Safety
             </button>
           ) : null}
         </div>

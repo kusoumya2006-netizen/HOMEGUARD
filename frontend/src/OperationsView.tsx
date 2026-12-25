@@ -1,9 +1,22 @@
 import { useState } from "react";
-import type { OperationsDevicesResponse, Role } from "./types.ts";
+import { HomeAssistantSection } from "./HomeAssistantSection.tsx";
+import { describeDoorDeviceTelemetry, formatLocalTime } from "./formatters.ts";
+import type {
+  HaAutomationTriggerType,
+  HaClimateControlPayload,
+  HaLightControlPayload,
+  HaWorkflowSummaryView,
+  HomeAssistantIntegrationSnapshotView,
+  OperationsDevicesResponse,
+  Role,
+} from "./types.ts";
 
 export interface OperationsViewProps {
   role: Role;
   operations: OperationsDevicesResponse | null;
+  haIntegration?: HomeAssistantIntegrationSnapshotView | null;
+  stepUpValid?: boolean;
+  totpEnabled?: boolean;
   busy: boolean;
   devAvailable: boolean;
   onControlDevice: (entityId: string, action: string, value?: number | string) => void;
@@ -15,17 +28,79 @@ export interface OperationsViewProps {
   }) => Promise<boolean> | void;
   onCompleteMaintenance: (id: string) => void;
   onOpenDiagnostics?: () => void;
+  onConnectHomeAssistant?: () => Promise<boolean | void> | void;
+  onTestHomeAssistant?: () => Promise<boolean | void> | void;
+  onSyncHomeAssistant?: () => Promise<boolean | void> | void;
+  onDisconnectHomeAssistant?: () => Promise<boolean | void> | void;
+  onAllowlistHaSwitch?: (entityId: string, allowed: boolean) => Promise<boolean | void> | void;
+  onControlHaSwitch?: (
+    entityId: string,
+    action: "turn_on" | "turn_off" | "toggle",
+  ) => Promise<boolean | void> | void;
+  onAllowlistHaEntity?: (entityId: string, allowed: boolean) => Promise<boolean | void> | void;
+  onControlHaClimate?: (
+    entityId: string,
+    payload: HaClimateControlPayload,
+  ) => Promise<boolean | void> | void;
+  onControlHaLight?: (
+    entityId: string,
+    payload: HaLightControlPayload,
+  ) => Promise<boolean | void> | void;
+  onControlHaLock?: (
+    entityId: string,
+    payload: { action: "lock" | "unlock"; confirm_sensitive: boolean },
+  ) => Promise<unknown> | void;
+  onAcknowledgeHaSafetyAlert?: (alertKey: string, note?: string) => Promise<unknown> | void;
+  onSaveHaAutomation?: (payload: {
+    rule_id?: string | null;
+    name: string;
+    purpose: string;
+    trigger_type: HaAutomationTriggerType;
+    target_entity_id: string;
+    target_room: string;
+    action_domain: "climate" | "light" | "switch" | "lock";
+    action_name: string;
+    action_params?: Record<string, unknown>;
+    conditions?: Record<string, unknown>;
+    enabled?: boolean;
+    cooldown_seconds?: number;
+  }) => Promise<unknown> | void;
+  onDeleteHaAutomation?: (ruleId: string) => Promise<unknown> | void;
+  onRunHaAutomation?: (ruleId: string) => Promise<unknown> | void;
+  onTriggerHaWorkflow?: (
+    triggerType: HaAutomationTriggerType,
+  ) => Promise<HaWorkflowSummaryView | boolean | void> | void;
+  onStepUp?: (password: string, totpCode: string) => Promise<boolean | void> | void;
 }
 
 export function OperationsView({
   role,
   operations,
+  haIntegration = null,
+  stepUpValid = true,
+  totpEnabled = false,
   busy,
   devAvailable,
   onControlDevice,
   onCreateMaintenance,
   onCompleteMaintenance,
   onOpenDiagnostics,
+  onConnectHomeAssistant = () => {},
+  onTestHomeAssistant = () => {},
+  onSyncHomeAssistant = () => {},
+  onDisconnectHomeAssistant = () => {},
+  onAllowlistHaSwitch,
+  onControlHaSwitch,
+  onAllowlistHaEntity,
+  onControlHaClimate,
+  onControlHaLight,
+  onControlHaLock,
+  onAcknowledgeHaSafetyAlert,
+  onSaveHaAutomation,
+  onDeleteHaAutomation,
+  onRunHaAutomation,
+  onTriggerHaWorkflow,
+  onStepUp,
 }: OperationsViewProps) {
   const isAdmin = role === "ADMIN_PARENT";
   const [maintTitle, setMaintTitle] = useState("");
@@ -34,6 +109,30 @@ export function OperationsView({
 
   return (
     <div className="hg-stack">
+      <HomeAssistantSection
+        role={role}
+        haIntegration={haIntegration}
+        stepUpValid={stepUpValid}
+        totpEnabled={totpEnabled}
+        busy={busy}
+        onConnect={onConnectHomeAssistant}
+        onTestConnection={onTestHomeAssistant}
+        onSyncEntities={onSyncHomeAssistant}
+        onDisconnect={onDisconnectHomeAssistant}
+        onAllowlistSwitch={onAllowlistHaSwitch}
+        onControlSwitch={onControlHaSwitch}
+        onAllowlistEntity={onAllowlistHaEntity}
+        onControlClimate={onControlHaClimate}
+        onControlLight={onControlHaLight}
+        onControlLock={onControlHaLock}
+        onAcknowledgeSafetyAlert={onAcknowledgeHaSafetyAlert}
+        onSaveHaAutomation={onSaveHaAutomation}
+        onDeleteHaAutomation={onDeleteHaAutomation}
+        onRunHaAutomation={onRunHaAutomation}
+        onTriggerHaWorkflow={onTriggerHaWorkflow}
+        onStepUp={onStepUp}
+      />
+
       <section className="hg-card" aria-label="Home Assistant and smart-home operations">
         <div className="hg-card-header">
           <div>
@@ -63,6 +162,37 @@ export function OperationsView({
             ) : null}
           </div>
         </div>
+
+        {operations?.door_device ? (() => {
+          const tel = operations.door_device;
+          const telInfo = describeDoorDeviceTelemetry(tel);
+          return (
+            <div className="hg-health-row" style={{ marginBottom: "0.75rem" }}>
+              <div>
+                <strong>{tel.device_name}</strong>{" "}
+                <span className="hg-badge">
+                  lock · {telInfo.sourceLabel}
+                  {tel.monitoring_only ? " · monitoring-only" : ""}
+                </span>
+                <div className="hg-small" style={{ marginTop: "0.2rem" }}>
+                  Connection: <strong>{telInfo.connectionLabel}</strong> · Lock state:{" "}
+                  <strong>{telInfo.lockStateLabel}</strong>
+                  {tel.battery_level !== null ? ` · Battery ${tel.battery_level}%` : ""}
+                  {tel.last_event_utc ? ` · Last event ${formatLocalTime(tel.last_event_utc)}` : ""}
+                </div>
+                {telInfo.reconnectionLabel ? (
+                  <div className="hg-small">{telInfo.reconnectionLabel}</div>
+                ) : null}
+                {tel.last_error_detail || tel.last_error_code ? (
+                  <div className="hg-small" style={{ color: "var(--hg-warn-ink, #8a4b00)" }}>
+                    Last communication error: {tel.last_error_detail ?? tel.last_error_code}
+                  </div>
+                ) : null}
+              </div>
+              <span className={telInfo.badgeClass}>{telInfo.badgeLabel}</span>
+            </div>
+          );
+        })() : null}
 
         <div className="hg-task-stack">
           {(operations?.devices ?? []).map((dev) => (

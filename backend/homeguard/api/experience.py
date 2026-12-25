@@ -4,13 +4,15 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import BaseModel, ConfigDict, Field
 
 from homeguard.experience import (
     ExperienceDemoError,
     ExperienceDemoManager,
     HomeguardGuideService,
+    PublicDemoError,
+    PublicDemoManager,
 )
 from homeguard.security.dependencies import require_authenticated_session, require_csrf
 from homeguard.security.sessions import AuthSession
@@ -363,3 +365,31 @@ async def ask_homeguard_guide(
         presentation_mode=payload.presentation_mode,
         demo_state=demo_state,
     )
+
+
+class PublicDemoActionRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    action: str = Field(min_length=2, max_length=64)
+
+
+@router.post("/demo/actions")
+async def run_public_demo_action(
+    payload: PublicDemoActionRequest,
+    request: Request,
+    session: AuthSession = Depends(require_csrf),  # noqa: B008
+) -> dict[str, Any]:
+    """Execute interactive simulated triggers strictly inside an isolated demo session."""
+    if not session.is_demo:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Interactive demo triggers are only available inside a demo session.",
+        )
+    try:
+        return await PublicDemoManager.execute_sandbox_action(
+            demo_app=request.app,
+            action=payload.action,
+            session=session,
+        )
+    except PublicDemoError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc

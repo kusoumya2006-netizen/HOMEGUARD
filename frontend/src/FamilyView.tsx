@@ -307,7 +307,8 @@ export function FamilyView({
                   <div>
                     <strong>{d.title}</strong>
                     <div className="hg-small">
-                      {d.date_mm_dd} · {d.category}
+                      {d.full_date_local ? `${d.full_date_local} (${d.date_mm_dd})` : d.date_mm_dd}{" "}
+                      · {d.category}
                     </div>
                   </div>
                   <span className="hg-badge">

@@ -101,6 +101,11 @@ class ImportantDateRecord:
     member_id: str | None
     visibility_scope: VisibilityScope
     created_at_utc: str
+    event_time_local: str | None = None
+    location: str | None = None
+    description: str | None = None
+    source_type: str = "MANUAL"
+    source_reference: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -126,6 +131,12 @@ class HouseholdChoreRecord:
     scheduled_today: bool = True
     recurrence_days: str | None = None
     interval_days: int = 1
+    description: str | None = None
+    priority: str = "NORMAL"
+    category: str = "HOUSEHOLD"
+    task_audience: Literal["ADULT", "KID"] = "ADULT"
+    source_type: str = "MANUAL"
+    source_reference: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -640,10 +651,12 @@ class HouseholdRepository:
             rows = conn.execute(
                 """
                 SELECT id, household_id, title, date_mm_dd, full_date_local,
-                       category, member_id, visibility_scope, created_at_utc
+                       category, member_id, visibility_scope, created_at_utc,
+                       event_time_local, location, description, source_type, source_reference
                 FROM IMPORTANT_DATES
                 WHERE household_id = ?
-                ORDER BY date_mm_dd ASC;
+                ORDER BY COALESCE(full_date_local, date_mm_dd) ASC,
+                         COALESCE(event_time_local, '99:99') ASC;
                 """,
                 (DEFAULT_HOUSEHOLD_ID,),
             ).fetchall()
@@ -665,6 +678,11 @@ class HouseholdRepository:
                     member_id=str(r[6]) if r[6] is not None else None,
                     visibility_scope=scope,
                     created_at_utc=str(r[8]),
+                    event_time_local=str(r[9]) if r[9] is not None else None,
+                    location=str(r[10]) if r[10] is not None else None,
+                    description=str(r[11]) if r[11] is not None else None,
+                    source_type=str(r[12]) if r[12] is not None else "MANUAL",
+                    source_reference=str(r[13]) if r[13] is not None else None,
                 )
             )
         return out
@@ -678,9 +696,17 @@ class HouseholdRepository:
         category: ImportantDateCategory = "FAMILY_EVENT",
         member_id: str | None = None,
         visibility_scope: VisibilityScope = "HOUSEHOLD_SHARED",
+        event_time_local: str | None = None,
+        location: str | None = None,
+        description: str | None = None,
+        source_type: str = "MANUAL",
+        source_reference: str | None = None,
     ) -> ImportantDateRecord:
         item_id = f"date-{uuid4().hex[:10]}"
         now_iso = _utc_iso()
+        clean_time = event_time_local.strip() if event_time_local else None
+        clean_loc = location.strip() if location else None
+        clean_desc = description.strip() if description else None
         with self._writer_coordinator.acquire():
             conn = self._open_conn(readonly=False)
             try:
@@ -689,8 +715,9 @@ class HouseholdRepository:
                     """
                     INSERT INTO IMPORTANT_DATES (
                         id, household_id, title, date_mm_dd, full_date_local,
-                        category, member_id, visibility_scope, created_at_utc
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);
+                        category, member_id, visibility_scope, created_at_utc,
+                        event_time_local, location, description, source_type, source_reference
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
                     """,
                     (
                         item_id,
@@ -702,6 +729,11 @@ class HouseholdRepository:
                         member_id,
                         visibility_scope,
                         now_iso,
+                        clean_time,
+                        clean_loc,
+                        clean_desc,
+                        source_type,
+                        source_reference,
                     ),
                 )
                 conn.commit()
@@ -722,7 +754,198 @@ class HouseholdRepository:
             member_id=member_id,
             visibility_scope=visibility_scope,
             created_at_utc=now_iso,
+            event_time_local=clean_time,
+            location=clean_loc,
+            description=clean_desc,
+            source_type=source_type,
+            source_reference=source_reference,
         )
+
+    def update_important_date(
+        self,
+        *,
+        date_id: str,
+        title: str | None = None,
+        date_mm_dd: str | None = None,
+        full_date_local: str | None = None,
+        category: ImportantDateCategory | None = None,
+        visibility_scope: VisibilityScope | None = None,
+        event_time_local: str | None = None,
+        location: str | None = None,
+        description: str | None = None,
+        actor_id: str = "system",
+        actor_role: Role = Role.ADMIN_PARENT,
+        source_ip: str = "127.0.0.1",
+    ) -> ImportantDateRecord:
+        now_iso = _utc_iso(self._utc_now_fn())
+        with self._writer_coordinator.acquire():
+            conn = self._open_conn(readonly=False)
+            try:
+                conn.execute("BEGIN IMMEDIATE;")
+                row = conn.execute(
+                    """
+                    SELECT id, household_id, title, date_mm_dd, full_date_local,
+                           category, member_id, visibility_scope, created_at_utc,
+                           event_time_local, location, description, source_type, source_reference
+                    FROM IMPORTANT_DATES WHERE id = ? AND household_id = ?;
+                    """,
+                    (date_id, DEFAULT_HOUSEHOLD_ID),
+                ).fetchone()
+                if row is None:
+                    raise PersistenceError(
+                        "Important date not found.", error_code="IMPORTANT_DATE_NOT_FOUND"
+                    )
+                next_title = title.strip() if title and title.strip() else str(row[2])
+                next_mm_dd = (
+                    date_mm_dd.strip() if date_mm_dd and date_mm_dd.strip() else str(row[3])
+                )
+                next_full = (
+                    (full_date_local.strip() or None)
+                    if full_date_local is not None
+                    else (str(row[4]) if row[4] is not None else None)
+                )
+                if full_date_local and len(full_date_local.strip()) >= 10 and date_mm_dd is None:
+                    next_mm_dd = full_date_local.strip()[5:10]
+                next_cat: ImportantDateCategory = category or row[5]
+                next_scope: VisibilityScope = visibility_scope or row[7]
+                next_time = (
+                    (event_time_local.strip() or None)
+                    if event_time_local is not None
+                    else (str(row[9]) if row[9] is not None else None)
+                )
+                next_loc = (
+                    (location.strip() or None)
+                    if location is not None
+                    else (str(row[10]) if row[10] is not None else None)
+                )
+                next_desc = (
+                    (description.strip() or None)
+                    if description is not None
+                    else (str(row[11]) if row[11] is not None else None)
+                )
+                conn.execute(
+                    """
+                    UPDATE IMPORTANT_DATES
+                    SET title = ?, date_mm_dd = ?, full_date_local = ?,
+                        category = ?, visibility_scope = ?, event_time_local = ?,
+                        location = ?, description = ?
+                    WHERE id = ? AND household_id = ?;
+                    """,
+                    (
+                        next_title,
+                        next_mm_dd,
+                        next_full,
+                        next_cat,
+                        next_scope,
+                        next_time,
+                        next_loc,
+                        next_desc,
+                        date_id,
+                        DEFAULT_HOUSEHOLD_ID,
+                    ),
+                )
+                conn.execute(
+                    """
+                    INSERT INTO AUDIT_LOGS (
+                        event_id, transition_idempotency_key, timestamp_utc,
+                        actor_id, actor_role, source_ip, action, target_id,
+                        before_state_json, after_state_json, outcome
+                    ) VALUES (?, ?, ?, ?, ?, ?, 'PLANNER_DATE_UPDATED', ?, ?, ?, 'OK');
+                    """,
+                    (
+                        f"evt-{uuid4()}",
+                        build_transition_idempotency_key(
+                            actor_id, date_id, "PLANNER_DATE_UPDATED", f"{now_iso}:{uuid4().hex}"
+                        ),
+                        now_iso,
+                        actor_id,
+                        actor_role.value,
+                        source_ip,
+                        date_id,
+                        json.dumps({"title": str(row[2]), "date_mm_dd": str(row[3])}),
+                        json.dumps({"title": next_title, "date_mm_dd": next_mm_dd}),
+                    ),
+                )
+                conn.commit()
+                return ImportantDateRecord(
+                    id=str(row[0]),
+                    household_id=str(row[1]),
+                    title=next_title,
+                    date_mm_dd=next_mm_dd,
+                    full_date_local=next_full,
+                    category=next_cat,
+                    member_id=str(row[6]) if row[6] is not None else None,
+                    visibility_scope=next_scope,
+                    created_at_utc=str(row[8]),
+                    event_time_local=next_time,
+                    location=next_loc,
+                    description=next_desc,
+                    source_type=str(row[12]) if row[12] is not None else "MANUAL",
+                    source_reference=str(row[13]) if row[13] is not None else None,
+                )
+            except Exception:
+                with suppress(Exception):
+                    if conn.in_transaction:
+                        conn.rollback()
+                raise
+            finally:
+                conn.close()
+
+    def delete_important_date(
+        self,
+        *,
+        date_id: str,
+        actor_id: str,
+        actor_role: Role,
+        source_ip: str = "127.0.0.1",
+    ) -> None:
+        now_iso = _utc_iso(self._utc_now_fn())
+        with self._writer_coordinator.acquire():
+            conn = self._open_conn(readonly=False)
+            try:
+                conn.execute("BEGIN IMMEDIATE;")
+                row = conn.execute(
+                    "SELECT title, category FROM IMPORTANT_DATES "
+                    "WHERE id = ? AND household_id = ?;",
+                    (date_id, DEFAULT_HOUSEHOLD_ID),
+                ).fetchone()
+                if row is None:
+                    raise PersistenceError(
+                        "Important date not found.", error_code="IMPORTANT_DATE_NOT_FOUND"
+                    )
+                conn.execute(
+                    "DELETE FROM IMPORTANT_DATES WHERE id = ? AND household_id = ?;",
+                    (date_id, DEFAULT_HOUSEHOLD_ID),
+                )
+                conn.execute(
+                    """
+                    INSERT INTO AUDIT_LOGS (
+                        event_id, transition_idempotency_key, timestamp_utc,
+                        actor_id, actor_role, source_ip, action, target_id,
+                        before_state_json, after_state_json, outcome
+                    ) VALUES (?, ?, ?, ?, ?, ?, 'PLANNER_DATE_DELETED', ?, ?, '{}', 'OK');
+                    """,
+                    (
+                        f"evt-{uuid4()}",
+                        build_transition_idempotency_key(
+                            actor_id, date_id, "PLANNER_DATE_DELETED", f"{now_iso}:{uuid4().hex}"
+                        ),
+                        now_iso,
+                        actor_id,
+                        actor_role.value,
+                        source_ip,
+                        date_id,
+                        json.dumps({"title": str(row[0]), "category": str(row[1])}),
+                    ),
+                )
+                conn.commit()
+            except Exception:
+                with suppress(Exception):
+                    if conn.in_transaction:
+                        conn.rollback()
+                raise
+            finally:
+                conn.close()
 
     def _get_household_timezone_conn(self, conn: SqlCipherConnection) -> str:
         row = conn.execute(
@@ -902,7 +1125,8 @@ class HouseholdRepository:
                 """
                 SELECT id, household_id, title, assigned_member_id, assigned_member_name,
                        recurrence, weekday, age_appropriate_note, due_date_local,
-                       max_reminders, created_at_utc, recurrence_days, interval_days
+                       max_reminders, created_at_utc, recurrence_days, interval_days,
+                       description, priority, category, task_audience, source_type, source_reference
                 FROM HOUSEHOLD_CHORES
                 WHERE household_id = ?
                 ORDER BY created_at_utc DESC;
@@ -993,6 +1217,12 @@ class HouseholdRepository:
                     scheduled_today=scheduled_today,
                     recurrence_days=rec_days,
                     interval_days=interval_days,
+                    description=str(r[13]) if r[13] is not None else None,
+                    priority=str(r[14]) if r[14] is not None else "NORMAL",
+                    category=str(r[15]) if r[15] is not None else "HOUSEHOLD",
+                    task_audience="KID" if r[16] == "KID" else "ADULT",
+                    source_type=str(r[17]) if r[17] is not None else "MANUAL",
+                    source_reference=str(r[18]) if r[18] is not None else None,
                 )
             )
         results.sort(
@@ -1054,6 +1284,12 @@ class HouseholdRepository:
         max_reminders: int = 3,
         recurrence_days: str | None = None,
         interval_days: int = 1,
+        description: str | None = None,
+        priority: str = "NORMAL",
+        category: str = "HOUSEHOLD",
+        task_audience: Literal["ADULT", "KID"] | None = None,
+        source_type: str = "MANUAL",
+        source_reference: str | None = None,
     ) -> HouseholdChoreRecord:
         chore_id = f"chore-{uuid4().hex[:10]}"
         now_utc = self._utc_now_fn()
@@ -1062,6 +1298,30 @@ class HouseholdRepository:
         bounded_interval = max(1, int(interval_days))
         cleaned_days = recurrence_days.strip().upper() if recurrence_days else None
         cleaned_due = due_date_local.strip() if due_date_local else None
+        clean_desc = description.strip() if description else None
+        clean_cat = category.strip().upper() or "HOUSEHOLD"
+        raw_prio = priority.strip().upper()
+        clean_prio = (
+            raw_prio if raw_prio in {"LOW", "NORMAL", "HIGH", "CRITICAL"} else "NORMAL"
+        )
+        resolved_audience: Literal["ADULT", "KID"]
+        if task_audience is not None:
+            resolved_audience = task_audience
+        elif (
+            clean_cat
+            in {
+                "HOMEWORK",
+                "READING",
+                "CLEANING_ROOM",
+                "BRUSHING_TEETH",
+                "EXERCISE",
+                "BEDTIME_ROUTINE",
+            }
+            or "child" in assigned_member_name.lower()
+        ):
+            resolved_audience = "KID"
+        else:
+            resolved_audience = "ADULT"
         with self._writer_coordinator.acquire():
             conn = self._open_conn(readonly=False)
             try:
@@ -1074,8 +1334,12 @@ class HouseholdRepository:
                         id, household_id, title, assigned_member_id, assigned_member_name,
                         recurrence, weekday, age_appropriate_note, due_date_local,
                         status, reminder_count, max_reminders, created_at_utc,
-                        recurrence_days, interval_days
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDING', 0, ?, ?, ?, ?);
+                        recurrence_days, interval_days,
+                        description, priority, category, task_audience, source_type,
+                        source_reference
+                    ) VALUES (
+                        ?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDING', 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+                    );
                     """,
                     (
                         chore_id,
@@ -1091,6 +1355,12 @@ class HouseholdRepository:
                         now_iso,
                         cleaned_days,
                         bounded_interval,
+                        clean_desc,
+                        clean_prio,
+                        clean_cat,
+                        resolved_audience,
+                        source_type,
+                        source_reference,
                     ),
                 )
                 scheduled_today = chore_matches_date(
@@ -1150,7 +1420,266 @@ class HouseholdRepository:
             scheduled_today=scheduled_today,
             recurrence_days=cleaned_days,
             interval_days=bounded_interval,
+            description=clean_desc,
+            priority=clean_prio,
+            category=clean_cat,
+            task_audience=resolved_audience,
+            source_type=source_type,
+            source_reference=source_reference,
         )
+
+    def update_chore(
+        self,
+        *,
+        chore_id: str,
+        title: str | None = None,
+        description: str | None = None,
+        due_date_local: str | None = None,
+        priority: str | None = None,
+        category: str | None = None,
+        task_audience: Literal["ADULT", "KID"] | None = None,
+        assigned_member_name: str | None = None,
+        age_appropriate_note: str | None = None,
+    ) -> HouseholdChoreRecord:
+        now_utc = self._utc_now_fn()
+        with self._writer_coordinator.acquire():
+            conn = self._open_conn(readonly=False)
+            try:
+                conn.execute("BEGIN IMMEDIATE;")
+                row = conn.execute(
+                    """
+                    SELECT title, description, due_date_local, priority, category,
+                           task_audience, assigned_member_name, age_appropriate_note, recurrence
+                    FROM HOUSEHOLD_CHORES WHERE id = ? AND household_id = ?;
+                    """,
+                    (chore_id, DEFAULT_HOUSEHOLD_ID),
+                ).fetchone()
+                if row is None:
+                    raise PersistenceError("Chore not found.", error_code="CHORE_NOT_FOUND")
+                next_title = title.strip() if title and title.strip() else str(row[0])
+                next_desc = (
+                    (description.strip() or None)
+                    if description is not None
+                    else (str(row[1]) if row[1] is not None else None)
+                )
+                next_due = (
+                    (due_date_local.strip() or None)
+                    if due_date_local is not None
+                    else (str(row[2]) if row[2] is not None else None)
+                )
+                raw_prio = (priority or str(row[3] or "NORMAL")).strip().upper()
+                next_prio = (
+                    raw_prio if raw_prio in {"LOW", "NORMAL", "HIGH", "CRITICAL"} else "NORMAL"
+                )
+                next_cat = (
+                    category.strip().upper()
+                    if category and category.strip()
+                    else str(row[4] or "HOUSEHOLD")
+                )
+                next_aud: Literal["ADULT", "KID"] = task_audience or (
+                    "KID" if row[5] == "KID" else "ADULT"
+                )
+                next_assignee = (
+                    assigned_member_name.strip()
+                    if assigned_member_name and assigned_member_name.strip()
+                    else str(row[6])
+                )
+                next_note = (
+                    (age_appropriate_note.strip() or None)
+                    if age_appropriate_note is not None
+                    else (str(row[7]) if row[7] is not None else None)
+                )
+                conn.execute(
+                    """
+                    UPDATE HOUSEHOLD_CHORES
+                    SET title = ?, description = ?, due_date_local = ?,
+                        priority = ?, category = ?, task_audience = ?,
+                        assigned_member_name = ?, age_appropriate_note = ?
+                    WHERE id = ? AND household_id = ?;
+                    """,
+                    (
+                        next_title,
+                        next_desc,
+                        next_due,
+                        next_prio,
+                        next_cat,
+                        next_aud,
+                        next_assignee,
+                        next_note,
+                        chore_id,
+                        DEFAULT_HOUSEHOLD_ID,
+                    ),
+                )
+                if str(row[8]) == "ONCE" and next_due is not None:
+                    conn.execute(
+                        """
+                        UPDATE CHORE_OCCURRENCES
+                        SET occurrence_date_local = ?
+                        WHERE chore_id = ? AND household_id = ?;
+                        """,
+                        (next_due, chore_id, DEFAULT_HOUSEHOLD_ID),
+                    )
+                conn.commit()
+            except Exception:
+                with suppress(Exception):
+                    if conn.in_transaction:
+                        conn.rollback()
+                raise
+            finally:
+                conn.close()
+        tz_name = self.ensure_default_household().timezone_name
+        today_date = to_household_local_date(now_utc, tz_name)
+        found = next(
+            (c for c in self.list_chores(target_date_local=today_date) if c.id == chore_id),
+            None,
+        )
+        assert found is not None
+        return found
+
+    def reopen_chore(
+        self,
+        *,
+        chore_id: str,
+        reopened_by: str,
+        target_date_local: date | None = None,
+    ) -> HouseholdChoreRecord:
+        now_utc = self._utc_now_fn()
+        with self._writer_coordinator.acquire():
+            conn = self._open_conn(readonly=False)
+            try:
+                conn.execute("BEGIN IMMEDIATE;")
+                tz_name = self._get_household_timezone_conn(conn)
+                target_date = target_date_local or to_household_local_date(now_utc, tz_name)
+                row = conn.execute(
+                    "SELECT recurrence FROM HOUSEHOLD_CHORES WHERE id = ? AND household_id = ?;",
+                    (chore_id, DEFAULT_HOUSEHOLD_ID),
+                ).fetchone()
+                if row is None:
+                    raise PersistenceError("Chore not found.", error_code="CHORE_NOT_FOUND")
+                rec = str(row[0])
+                if rec == "ONCE":
+                    conn.execute(
+                        """
+                        UPDATE CHORE_OCCURRENCES
+                        SET status = 'PENDING', verification_status = 'UNVERIFIED',
+                            completed_at_utc = NULL, completed_by = NULL
+                        WHERE chore_id = ? AND household_id = ?;
+                        """,
+                        (chore_id, DEFAULT_HOUSEHOLD_ID),
+                    )
+                else:
+                    conn.execute(
+                        """
+                        UPDATE CHORE_OCCURRENCES
+                        SET status = 'PENDING', verification_status = 'UNVERIFIED',
+                            completed_at_utc = NULL, completed_by = NULL
+                        WHERE chore_id = ? AND occurrence_date_local = ?;
+                        """,
+                        (chore_id, target_date.isoformat()),
+                    )
+                conn.execute(
+                    """
+                    UPDATE HOUSEHOLD_CHORES
+                    SET status = 'PENDING', completed_at_utc = NULL, completed_by = NULL
+                    WHERE id = ? AND household_id = ?;
+                    """,
+                    (chore_id, DEFAULT_HOUSEHOLD_ID),
+                )
+                now_iso = _utc_iso(now_utc)
+                conn.execute(
+                    """
+                    INSERT INTO AUDIT_LOGS (
+                        event_id, transition_idempotency_key, timestamp_utc,
+                        actor_id, actor_role, source_ip, action, target_id,
+                        before_state_json, after_state_json, outcome
+                    ) VALUES (?, ?, ?, ?, 'ADMIN_PARENT', '127.0.0.1', 'PLANNER_TASK_REOPENED',
+                              ?, '{}', ?, 'OK');
+                    """,
+                    (
+                        f"evt-{uuid4()}",
+                        build_transition_idempotency_key(
+                            reopened_by,
+                            chore_id,
+                            "PLANNER_TASK_REOPENED",
+                            f"{now_iso}:{uuid4().hex}",
+                        ),
+                        now_iso,
+                        reopened_by,
+                        chore_id,
+                        json.dumps({"status": "PENDING"}),
+                    ),
+                )
+                conn.commit()
+            except Exception:
+                with suppress(Exception):
+                    if conn.in_transaction:
+                        conn.rollback()
+                raise
+            finally:
+                conn.close()
+        found = next(
+            (c for c in self.list_chores(target_date_local=target_date) if c.id == chore_id),
+            None,
+        )
+        assert found is not None
+        return found
+
+    def delete_chore(
+        self,
+        *,
+        chore_id: str,
+        actor_id: str,
+        actor_role: Role,
+        source_ip: str = "127.0.0.1",
+    ) -> None:
+        now_iso = _utc_iso(self._utc_now_fn())
+        with self._writer_coordinator.acquire():
+            conn = self._open_conn(readonly=False)
+            try:
+                conn.execute("BEGIN IMMEDIATE;")
+                row = conn.execute(
+                    "SELECT title, category FROM HOUSEHOLD_CHORES "
+                    "WHERE id = ? AND household_id = ?;",
+                    (chore_id, DEFAULT_HOUSEHOLD_ID),
+                ).fetchone()
+                if row is None:
+                    raise PersistenceError("Chore not found.", error_code="CHORE_NOT_FOUND")
+                conn.execute(
+                    "DELETE FROM HOUSEHOLD_CHORES WHERE id = ? AND household_id = ?;",
+                    (chore_id, DEFAULT_HOUSEHOLD_ID),
+                )
+                conn.execute(
+                    """
+                    INSERT INTO AUDIT_LOGS (
+                        event_id, transition_idempotency_key, timestamp_utc,
+                        actor_id, actor_role, source_ip, action, target_id,
+                        before_state_json, after_state_json, outcome
+                    ) VALUES (?, ?, ?, ?, ?, ?, 'PLANNER_TASK_DELETED', ?, ?, '{}', 'OK');
+                    """,
+                    (
+                        f"evt-{uuid4()}",
+                        build_transition_idempotency_key(
+                            actor_id,
+                            chore_id,
+                            "PLANNER_TASK_DELETED",
+                            f"{now_iso}:{uuid4().hex}",
+                        ),
+                        now_iso,
+                        actor_id,
+                        actor_role.value,
+                        source_ip,
+                        chore_id,
+                        json.dumps({"title": str(row[0]), "category": str(row[1])}),
+                    ),
+                )
+                conn.commit()
+            except Exception:
+                with suppress(Exception):
+                    if conn.in_transaction:
+                        conn.rollback()
+                raise
+            finally:
+                conn.close()
 
     def complete_chore(
         self,

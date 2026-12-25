@@ -56,6 +56,9 @@ tmp/
 demo-output/
 HOMEGUARD-DEMO/
 local_dev_data/
+local_demo_data/
+local_ha_env/
+local_ha_data/
 .build/
 .swiftpm/
 .DS_Store

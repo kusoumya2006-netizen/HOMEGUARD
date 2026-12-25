@@ -1,0 +1,3 @@
+# Explicit project-local Browserslist targets to prevent ancestor filesystem traversal.
+defaults and supports es6-module
+not dead

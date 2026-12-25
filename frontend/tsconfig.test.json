@@ -22,10 +22,16 @@
     "src/ParentPortalView.tsx",
     "src/SignInView.tsx",
     "src/HomeView.tsx",
+    "src/IntelligenceHubView.tsx",
+    "src/LifePlannerView.tsx",
     "src/FamilyView.tsx",
     "src/RoutineView.tsx",
     "src/WeeklyIntelligenceSection.tsx",
+    "src/HomeAssistantSection.tsx",
     "src/OperationsView.tsx",
+    "src/SmartHomeView.tsx",
+    "src/productExperienceData.ts",
+    "src/ProductExperienceView.tsx",
     "src/ResourcesView.tsx",
     "src/CompanionView.tsx",
     "src/SafetyView.tsx",
@@ -34,6 +40,7 @@
     "src/DataPrivacyCentre.tsx",
     "src/ExperienceCentreView.tsx",
     "src/HomeguardGuideDrawer.tsx",
-    "src/DiagnosticsView.tsx"
+    "src/DiagnosticsView.tsx",
+    "src/App.tsx"
   ]
 }

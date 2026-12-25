@@ -56,7 +56,7 @@ class IntegrationGateway:
         """Verify URL targets only loopback or private LAN (e.g., Ollama, Home Assistant)."""
         parsed = urlparse(url.strip())
         host = (parsed.hostname or "").lower()
-        if parsed.scheme not in {"http", "https"} or not host:
+        if parsed.scheme not in {"http", "https", "ws", "wss"} or not host:
             raise EgressBlockedError(f"Invalid local integration URL for {purpose}.")
         if not self._is_private_or_loopback_host(host):
             log_diagnostic(
@@ -70,6 +70,15 @@ class IntegrationGateway:
                 "must stay within loopback or private LAN.",
                 error_code="LOCAL_ONLY_VIOLATION",
             )
+
+    def derive_websocket_url(self, base_url: str, *, path: str = "/api/websocket") -> str:
+        """Validate local-only Home Assistant base URL and derive its WebSocket endpoint."""
+        cleaned = base_url.strip().rstrip("/")
+        self.assert_local_only(cleaned, purpose="home_assistant_ws")
+        parsed = urlparse(cleaned)
+        ws_scheme = "wss" if parsed.scheme in {"https", "wss"} else "ws"
+        norm_path = path if path.startswith("/") else f"/{path}"
+        return f"{ws_scheme}://{parsed.netloc}{norm_path}"
 
     def assert_external_allowed(self, url: str, *, purpose: str) -> None:
         """Fail closed unless offline_mode is False and host matches allowlist over HTTPS."""

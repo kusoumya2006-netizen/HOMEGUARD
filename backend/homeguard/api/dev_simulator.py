@@ -26,6 +26,7 @@ from homeguard.adapters.speech import (
     SimulatedSTTProvider,
 )
 from homeguard.api.events import get_event_bus
+from homeguard.api.intelligence import refresh_intelligence_context
 from homeguard.domain.enums import (
     ArrivalStatus,
     EnvironmentMode,
@@ -324,16 +325,27 @@ async def simulate_door_event(
     try:
         decision = await adapter.inject_raw_payload(raw_payload)
     except DoorNormalizationError as exc:
+        await refresh_intelligence_context(
+            request,
+            trigger="door_normalization_error",
+            error_detail=str(exc),
+        )
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail=str(exc),
         ) from exc
     except (PersistenceError, DegradedRecoveryHaltedError, DoorAdapterError) as exc:
+        await refresh_intelligence_context(
+            request,
+            trigger="door_adapter_error",
+            error_detail=str(exc),
+        )
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail=str(exc),
         ) from exc
 
+    await refresh_intelligence_context(request, trigger="sim_door_event")
     return DoorSimEventResponse(
         event_id=decision.event.event_id,
         external_event_id=decision.event.external_event_id,
@@ -356,6 +368,7 @@ async def simulate_door_heartbeat(
     adapter = _get_dev_door_adapter(request)
     ext_id = payload.external_event_id if payload is not None else None
     decision = await adapter.emit_heartbeat(external_event_id=ext_id)
+    await refresh_intelligence_context(request, trigger="sim_door_heartbeat")
     return DoorSimEventResponse(
         event_id=decision.event.event_id,
         external_event_id=decision.event.external_event_id,
@@ -419,20 +432,37 @@ async def get_door_simulator_state(
     door_id: str,
     request: Request,
 ) -> DoorStateResponse:
-    """Return latest physical door state and simulator adapter health."""
-    adapter = _get_dev_door_adapter(request)
+    """Return latest physical door state and active door adapter health."""
+    settings = getattr(request.app.state, "settings", None)
+    if settings is None or settings.app.environment not in (
+        EnvironmentMode.DEVELOPMENT,
+        EnvironmentMode.TEST,
+    ):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not found")
+    adapter = getattr(request.app.state, "door_adapter", None)
+    if adapter is None:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Door adapter is not initialized.",
+        )
     door_state = await adapter.get_door_state(door_id)
     health = await adapter.health_check()
+    cooldown = getattr(adapter, "cooldown", None)
+    cooldown_active = (
+        bool(cooldown.is_session_active(door_id))
+        if cooldown is not None and hasattr(cooldown, "is_session_active")
+        else False
+    )
     return DoorStateResponse(
-        adapter_id=adapter.adapter_id,
+        adapter_id=str(getattr(adapter, "adapter_id", health.adapter_id)),
         door_id=door_id,
         door_state=door_state,
         health_state=health.health_state,
         connected=health.connected,
         last_heartbeat_utc=health.last_heartbeat_utc,
-        active_session_cooldown=adapter.cooldown.is_session_active(door_id),
+        active_session_cooldown=cooldown_active,
         latest_door_event=await asyncio.to_thread(
-            _read_latest_door_event, request, adapter.adapter_id
+            _read_latest_door_event, request, str(getattr(adapter, "adapter_id", health.adapter_id))
         ),
     )
 
@@ -479,6 +509,11 @@ async def simulate_child_self_confirmation(
             detail=str(exc),
         ) from exc
 
+    await refresh_intelligence_context(
+        request,
+        trigger="child_self_confirm",
+        record_decision_always=True,
+    )
     return ChildConfirmResponse(
         session_id=session.id,
         fsm_state=session.fsm_state,
@@ -512,6 +547,11 @@ async def simulate_adult_dismissal(
             detail=str(exc),
         ) from exc
 
+    await refresh_intelligence_context(
+        request,
+        trigger="arrival_dismissed",
+        record_decision_always=True,
+    )
     return ArrivalDismissResponse(
         session_id=dismissed.id,
         fsm_state=dismissed.fsm_state,
@@ -546,6 +586,7 @@ async def simulate_child_task_completion(
             detail=str(exc),
         ) from exc
 
+    await refresh_intelligence_context(request, trigger="child_task_complete")
     return CompleteTaskResponse(
         session_id=result.session.id,
         fsm_state=result.session.fsm_state,
@@ -751,6 +792,7 @@ async def simulate_help_request(
     except SafetyTransitionError as exc:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
 
+    await refresh_intelligence_context(request, trigger="help_requested")
     return HelpActionResponse(
         session_id=result.session_id,
         fsm_state=result.fsm_state,
@@ -777,6 +819,7 @@ async def simulate_help_resolve(request: Request) -> HelpActionResponse:
             detail=str(exc),
         ) from exc
 
+    await refresh_intelligence_context(request, trigger="help_resolved")
     return HelpActionResponse(
         session_id=resumed.id,
         fsm_state=resumed.fsm_state,
@@ -802,6 +845,7 @@ async def simulate_help_escalate(request: Request) -> HelpActionResponse:
             detail=str(exc),
         ) from exc
 
+    await refresh_intelligence_context(request, trigger="help_resolved")
     return HelpActionResponse(
         session_id=escalated.id,
         fsm_state=escalated.fsm_state,
@@ -823,6 +867,11 @@ async def simulate_emergency_long_press(
     coordinator = _get_dev_safety_coordinator(request)
     req = payload or EmergencyTriggerRequest()
     await button.press_emergency_long_press(req.hold_duration_ms)
+    await refresh_intelligence_context(
+        request,
+        trigger="emergency_triggered",
+        record_decision_always=True,
+    )
     return _serialize_emergency(coordinator.get_state_view().emergency)
 
 
@@ -843,6 +892,7 @@ async def simulate_emergency_acknowledge(
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
     except SafetyTransitionError as exc:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+    await refresh_intelligence_context(request, trigger="emergency_acknowledged")
     return _serialize_emergency(snap)
 
 
@@ -1015,6 +1065,7 @@ async def simulate_dev_voice_turn(
     elif outcome.status in ("mic_unavailable", "asr_failed"):
         bus.publish("MicStateChanged", {"mic_state": outcome.mic_state.value})
 
+    await refresh_intelligence_context(request, trigger="voice_turn")
     return VoiceTurnSimResponse(
         status=outcome.status,
         session_id=outcome.session_id,

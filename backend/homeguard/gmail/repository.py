@@ -9,7 +9,7 @@ import json
 import secrets
 from contextlib import suppress
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, Literal
 from uuid import uuid4
@@ -71,6 +71,67 @@ class GmailConnectionView:
     last_sync_status: str | None
     last_error_code: str | None
     updated_at_utc: str | None
+    account_email: str | None = None
+    last_history_id: str | None = None
+    connected_at: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class GmailProcessedMessageRecord:
+    """Persisted metadata and GMAIL_INCOMING_EMAIL ingestion outcome (zero body stored)."""
+
+    id: str
+    account_id: str
+    gmail_message_id: str
+    rfc_message_id: str | None
+    sender: str
+    recipient: str
+    subject: str
+    received_at: str
+    sender_verified: bool
+    processing_status: Literal[
+        "ACCEPTED",
+        "IGNORED_UNTRUSTED_SENDER",
+        "DUPLICATE_SKIPPED",
+        "INVALID_METADATA",
+    ]
+    urgency_level: Literal["LOW", "NORMAL", "HIGH", "CRITICAL"]
+    event_id: str
+    processed_at: str
+
+
+@dataclass(frozen=True, slots=True)
+class GmailNotificationLogRecord:
+    """Audit and delivery status record for outbound RFC 2822 parent alert emails."""
+
+    id: str
+    account_id: str
+    notification_type: str
+    dedup_key: str
+    recipient: str
+    sender_email: str
+    subject: str
+    rfc_message_id: str
+    gmail_message_id: str | None
+    delivery_status: Literal["SENT", "FAILED", "SKIPPED_DUPLICATE", "RATE_LIMITED"]
+    attempt_count: int
+    error_code: str | None
+    error_detail: str | None
+    sent_at: str
+
+
+@dataclass(frozen=True, slots=True)
+class GmailTrustedSenderRecord:
+    """Parent-configured trusted sender / authorized notification recipient."""
+
+    id: str
+    account_id: str
+    email_address: str
+    label: str
+    can_send_incoming: bool
+    can_receive_notifications: bool
+    added_by: str
+    created_at_utc: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -124,6 +185,29 @@ def _xor_keystream(enc_key: bytes, nonce: bytes, data: bytes) -> bytes:
         counter += 1
     stream = b"".join(blocks)
     return bytes(a ^ b for a, b in zip(data, stream, strict=True))
+
+
+def seal_secret_string(master_dek: bytes, value: str | None) -> str:
+    """Encrypt and authenticate a single credential string using keystream + HMAC."""
+    if not value:
+        return ""
+    payload = value.encode("utf-8")
+    enc_key, mac_key = _derive_token_keys(master_dek)
+    nonce = secrets.token_bytes(16)
+    ciphertext = _xor_keystream(enc_key, nonce, payload)
+    mac = hmac.new(
+        mac_key,
+        _TOKEN_SEAL_VERSION.encode("ascii") + nonce + ciphertext,
+        hashlib.sha256,
+    ).digest()
+    return ".".join(
+        [
+            _TOKEN_SEAL_VERSION,
+            base64.urlsafe_b64encode(nonce).decode("ascii"),
+            base64.urlsafe_b64encode(ciphertext).decode("ascii"),
+            base64.urlsafe_b64encode(mac).decode("ascii"),
+        ]
+    )
 
 
 def seal_token_bundle(master_dek: bytes, tokens: GmailOAuthTokens) -> str:
@@ -249,7 +333,8 @@ class GmailRepository:
                 """
                 SELECT account_id, status, granted_scope, token_expires_at_utc,
                        account_hint, last_sync_at_utc, last_sync_status,
-                       last_error_code, updated_at_utc
+                       last_error_code, updated_at_utc,
+                       COALESCE(account_email, account_hint), last_history_id, connected_at
                 FROM GMAIL_CONNECTIONS
                 WHERE account_id = ?;
                 """,
@@ -268,6 +353,9 @@ class GmailRepository:
                 last_sync_status=None,
                 last_error_code=None,
                 updated_at_utc=None,
+                account_email=None,
+                last_history_id=None,
+                connected_at=None,
             )
         return GmailConnectionView(
             account_id=str(row[0]),
@@ -279,6 +367,9 @@ class GmailRepository:
             last_sync_status=str(row[6]) if row[6] is not None else None,
             last_error_code=str(row[7]) if row[7] is not None else None,
             updated_at_utc=str(row[8]) if row[8] is not None else None,
+            account_email=str(row[9]) if row[9] is not None else None,
+            last_history_id=str(row[10]) if row[10] is not None else None,
+            connected_at=str(row[11]) if row[11] is not None else None,
         )
 
     def get_oauth_tokens(
@@ -305,12 +396,18 @@ class GmailRepository:
         account_id: str,
         tokens: GmailOAuthTokens,
         account_hint: str | None = None,
+        account_email: str | None = None,
+        last_history_id: str | None = None,
         actor_role: Role = Role.ADMIN_PARENT,
         source_ip: str = "127.0.0.1",
         audit_action: str = "GMAIL_CONNECTED",
     ) -> GmailConnectionView:
         now_iso = _utc_iso()
-        sealed = seal_token_bundle(_raw_dek_bytes(self._key_provider), tokens)
+        dek = _raw_dek_bytes(self._key_provider)
+        sealed = seal_token_bundle(dek, tokens)
+        enc_access = seal_secret_string(dek, tokens.access_token)
+        enc_refresh = seal_secret_string(dek, tokens.refresh_token)
+        resolved_email = (account_email or account_hint or "").strip().lower() or None
         idem_key = build_transition_idempotency_key(
             account_id,
             account_id,
@@ -324,27 +421,61 @@ class GmailRepository:
                 conn.execute(
                     """
                     INSERT INTO GMAIL_CONNECTIONS (
-                        account_id, status, granted_scope, token_json_enc,
-                        token_expires_at_utc, account_hint, last_error_code, updated_at_utc
-                    ) VALUES (?, 'CONNECTED', ?, ?, ?, ?, NULL, ?)
+                        id, account_id, status, connection_status, granted_scope, granted_scopes,
+                        token_json_enc, encrypted_access_token, encrypted_refresh_token,
+                        token_expires_at_utc, token_expiry, account_hint, account_email,
+                        last_history_id, last_error_code, connected_at, updated_at_utc
+                    ) VALUES (
+                        ?, ?, 'CONNECTED', 'CONNECTED', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?
+                    )
                     ON CONFLICT(account_id) DO UPDATE SET
+                        id = COALESCE(GMAIL_CONNECTIONS.id, excluded.id),
                         status = 'CONNECTED',
+                        connection_status = 'CONNECTED',
                         granted_scope = excluded.granted_scope,
+                        granted_scopes = excluded.granted_scopes,
                         token_json_enc = excluded.token_json_enc,
+                        encrypted_access_token = excluded.encrypted_access_token,
+                        encrypted_refresh_token = CASE
+                            WHEN excluded.encrypted_refresh_token != ''
+                                THEN excluded.encrypted_refresh_token
+                            ELSE GMAIL_CONNECTIONS.encrypted_refresh_token
+                        END,
                         token_expires_at_utc = excluded.token_expires_at_utc,
+                        token_expiry = excluded.token_expiry,
                         account_hint = COALESCE(
                             excluded.account_hint,
                             GMAIL_CONNECTIONS.account_hint
+                        ),
+                        account_email = COALESCE(
+                            excluded.account_email,
+                            GMAIL_CONNECTIONS.account_email
+                        ),
+                        last_history_id = COALESCE(
+                            excluded.last_history_id,
+                            GMAIL_CONNECTIONS.last_history_id
+                        ),
+                        connected_at = COALESCE(
+                            GMAIL_CONNECTIONS.connected_at,
+                            excluded.connected_at
                         ),
                         last_error_code = NULL,
                         updated_at_utc = excluded.updated_at_utc;
                     """,
                     (
+                        f"gmail-conn-{account_id}",
                         account_id,
                         tokens.granted_scope,
+                        tokens.granted_scope,
                         sealed,
+                        enc_access,
+                        enc_refresh,
                         tokens.expires_at_utc,
-                        account_hint,
+                        tokens.expires_at_utc,
+                        account_hint or resolved_email,
+                        resolved_email,
+                        last_history_id,
+                        now_iso,
                         now_iso,
                     ),
                 )
@@ -404,20 +535,23 @@ class GmailRepository:
                     conn.execute(
                         """
                         UPDATE GMAIL_CONNECTIONS
-                        SET status = ?, token_json_enc = '', token_expires_at_utc = NULL,
+                        SET status = ?, connection_status = ?, token_json_enc = '',
+                            encrypted_access_token = '', encrypted_refresh_token = '',
+                            token_expires_at_utc = NULL, token_expiry = NULL,
                             last_error_code = ?, updated_at_utc = ?
                         WHERE account_id = ?;
                         """,
-                        (new_status, error_code, now_iso, account_id),
+                        (new_status, new_status, error_code, now_iso, account_id),
                     )
                 else:
                     conn.execute(
                         """
                         UPDATE GMAIL_CONNECTIONS
-                        SET status = ?, last_error_code = ?, updated_at_utc = ?
+                        SET status = ?, connection_status = ?,
+                            last_error_code = ?, updated_at_utc = ?
                         WHERE account_id = ?;
                         """,
-                        (new_status, error_code, now_iso, account_id),
+                        (new_status, new_status, error_code, now_iso, account_id),
                     )
                 conn.execute(
                     """
@@ -482,6 +616,14 @@ class GmailRepository:
                     deleted_tasks = cur.rowcount
                     conn.execute(
                         "DELETE FROM GMAIL_SYNCED_SOURCES WHERE account_id = ?;",
+                        (account_id,),
+                    )
+                    conn.execute(
+                        "DELETE FROM GMAIL_PROCESSED_MESSAGES WHERE account_id = ?;",
+                        (account_id,),
+                    )
+                    conn.execute(
+                        "DELETE FROM GMAIL_NOTIFICATION_LOG WHERE account_id = ?;",
                         (account_id,),
                     )
                 conn.execute(
@@ -1095,3 +1237,640 @@ class GmailRepository:
                 conn.close()
         assert updated is not None
         return self._row_to_task(updated)
+
+    def get_connected_admin_accounts(self) -> list[tuple[str, str | None]]:
+        """Return connected (account_id, account_email) pairs for scheduled sync & alerts."""
+        conn = self._open_conn(readonly=True)
+        try:
+            rows = conn.execute(
+                """
+                SELECT account_id, COALESCE(account_email, account_hint)
+                FROM GMAIL_CONNECTIONS
+                WHERE status = 'CONNECTED';
+                """
+            ).fetchall()
+            return [(str(r[0]), str(r[1]) if r[1] is not None else None) for r in rows]
+        finally:
+            conn.close()
+
+    def is_message_processed(self, account_id: str, gmail_message_id: str) -> bool:
+        """Check whether a Gmail message ID has already been processed for idempotency."""
+        conn = self._open_conn(readonly=True)
+        try:
+            row = conn.execute(
+                """
+                SELECT 1 FROM GMAIL_PROCESSED_MESSAGES
+                WHERE account_id = ? AND gmail_message_id = ?;
+                """,
+                (account_id, gmail_message_id),
+            ).fetchone()
+            return row is not None
+        finally:
+            conn.close()
+
+    def list_processed_messages(
+        self,
+        account_id: str,
+        *,
+        limit: int = 50,
+    ) -> list[GmailProcessedMessageRecord]:
+        """List recent normalized GMAIL_INCOMING_EMAIL metadata records."""
+        conn = self._open_conn(readonly=True)
+        try:
+            rows = conn.execute(
+                """
+                SELECT id, account_id, gmail_message_id, rfc_message_id, sender, recipient,
+                       subject, received_at, sender_verified, processing_status,
+                       urgency_level, event_id, processed_at
+                FROM GMAIL_PROCESSED_MESSAGES
+                WHERE account_id = ?
+                ORDER BY processed_at DESC
+                LIMIT ?;
+                """,
+                (account_id, max(1, min(limit, 200))),
+            ).fetchall()
+            return [
+                GmailProcessedMessageRecord(
+                    id=str(r[0]),
+                    account_id=str(r[1]),
+                    gmail_message_id=str(r[2]),
+                    rfc_message_id=str(r[3]) if r[3] is not None else None,
+                    sender=str(r[4]),
+                    recipient=str(r[5]),
+                    subject=str(r[6]),
+                    received_at=str(r[7]),
+                    sender_verified=bool(r[8]),
+                    processing_status=r[9],
+                    urgency_level=r[10],
+                    event_id=str(r[11]),
+                    processed_at=str(r[12]),
+                )
+                for r in rows
+            ]
+        finally:
+            conn.close()
+
+    def record_processed_email_events(
+        self,
+        *,
+        account_id: str,
+        events: list[dict[str, Any]],
+        new_history_id: str | None = None,
+        sync_status: str = "incremental_ok",
+        actor_role: Role = Role.ADMIN_PARENT,
+        source_ip: str = "127.0.0.1",
+    ) -> list[GmailProcessedMessageRecord]:
+        """Persist GMAIL_INCOMING_EMAIL events, history watermark, and minimal audit metadata."""
+        now_iso = _utc_iso()
+        inserted: list[GmailProcessedMessageRecord] = []
+        with self._writer_coordinator.acquire():
+            conn = self._open_conn(readonly=False)
+            try:
+                conn.execute("BEGIN IMMEDIATE;")
+                for ev in events:
+                    gmail_msg_id = str(ev["message_id"])
+                    existing = conn.execute(
+                        """
+                        SELECT 1 FROM GMAIL_PROCESSED_MESSAGES
+                        WHERE account_id = ? AND gmail_message_id = ?;
+                        """,
+                        (account_id, gmail_msg_id),
+                    ).fetchone()
+                    if existing is not None:
+                        continue
+                    row_id = f"gmsg-{uuid4().hex[:12]}"
+                    event_id = str(ev["event_id"])
+                    sender_verified = bool(ev["sender_verified"])
+                    rec = GmailProcessedMessageRecord(
+                        id=row_id,
+                        account_id=account_id,
+                        gmail_message_id=gmail_msg_id,
+                        rfc_message_id=(
+                            str(ev["rfc_message_id"]) if ev.get("rfc_message_id") else None
+                        ),
+                        sender=str(ev["sender"]),
+                        recipient=str(ev["recipient"]),
+                        subject=str(ev["subject"]),
+                        received_at=str(ev["received_at"]),
+                        sender_verified=sender_verified,
+                        processing_status=ev["processing_status"],
+                        urgency_level=ev["urgency_level"],
+                        event_id=event_id,
+                        processed_at=now_iso,
+                    )
+                    conn.execute(
+                        """
+                        INSERT INTO GMAIL_PROCESSED_MESSAGES (
+                            id, account_id, gmail_message_id, rfc_message_id, sender, recipient,
+                            subject, received_at, sender_verified, processing_status,
+                            urgency_level, event_id, processed_at
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+                        """,
+                        (
+                            rec.id,
+                            rec.account_id,
+                            rec.gmail_message_id,
+                            rec.rfc_message_id,
+                            rec.sender,
+                            rec.recipient,
+                            rec.subject,
+                            rec.received_at,
+                            1 if rec.sender_verified else 0,
+                            rec.processing_status,
+                            rec.urgency_level,
+                            rec.event_id,
+                            rec.processed_at,
+                        ),
+                    )
+                    idem_key = build_transition_idempotency_key(
+                        account_id,
+                        gmail_msg_id,
+                        "GMAIL_INCOMING_EMAIL",
+                        event_id,
+                    )
+                    conn.execute(
+                        """
+                        INSERT INTO AUDIT_LOGS (
+                            event_id, transition_idempotency_key, timestamp_utc,
+                            actor_id, actor_role, source_ip, action, target_id,
+                            before_state_json, after_state_json, outcome
+                        ) VALUES (?, ?, ?, ?, ?, ?, 'GMAIL_INCOMING_EMAIL', ?, '{}', ?, ?);
+                        """,
+                        (
+                            f"evt-{uuid4()}",
+                            idem_key,
+                            now_iso,
+                            account_id,
+                            actor_role.value,
+                            source_ip,
+                            gmail_msg_id,
+                            json.dumps(
+                                {
+                                    "event_id": rec.event_id,
+                                    "sender": rec.sender,
+                                    "sender_verified": rec.sender_verified,
+                                    "processing_status": rec.processing_status,
+                                    "urgency_level": rec.urgency_level,
+                                },
+                                sort_keys=True,
+                            ),
+                            "OK" if rec.sender_verified else "DENIED",
+                        ),
+                    )
+                    inserted.append(rec)
+
+                conn.execute(
+                    """
+                    UPDATE GMAIL_CONNECTIONS
+                    SET last_history_id = COALESCE(?, last_history_id),
+                        last_sync_at_utc = ?,
+                        last_sync_status = ?,
+                        last_error_code = NULL,
+                        updated_at_utc = ?
+                    WHERE account_id = ?;
+                    """,
+                    (new_history_id, now_iso, sync_status, now_iso, account_id),
+                )
+                conn.commit()
+            except Exception:
+                with suppress(Exception):
+                    if conn.in_transaction:
+                        conn.rollback()
+                raise
+            finally:
+                conn.close()
+        return inserted
+
+    def update_last_history_id(self, account_id: str, history_id: str | None) -> None:
+        """Persist the latest successfully processed Gmail historyId watermark."""
+        now_iso = _utc_iso()
+        with self._writer_coordinator.acquire():
+            conn = self._open_conn(readonly=False)
+            try:
+                conn.execute("BEGIN IMMEDIATE;")
+                conn.execute(
+                    """
+                    UPDATE GMAIL_CONNECTIONS
+                    SET last_history_id = ?, updated_at_utc = ?
+                    WHERE account_id = ?;
+                    """,
+                    (history_id, now_iso, account_id),
+                )
+                conn.commit()
+            finally:
+                conn.close()
+
+    def list_trusted_senders(self, account_id: str) -> list[GmailTrustedSenderRecord]:
+        conn = self._open_conn(readonly=True)
+        try:
+            rows = conn.execute(
+                """
+                SELECT id, account_id, email_address, label, can_send_incoming,
+                       can_receive_notifications, added_by, created_at_utc
+                FROM GMAIL_TRUSTED_SENDERS
+                WHERE account_id = ?
+                ORDER BY created_at_utc ASC;
+                """,
+                (account_id,),
+            ).fetchall()
+            return [
+                GmailTrustedSenderRecord(
+                    id=str(r[0]),
+                    account_id=str(r[1]),
+                    email_address=str(r[2]),
+                    label=str(r[3]),
+                    can_send_incoming=bool(r[4]),
+                    can_receive_notifications=bool(r[5]),
+                    added_by=str(r[6]),
+                    created_at_utc=str(r[7]),
+                )
+                for r in rows
+            ]
+        finally:
+            conn.close()
+
+    def upsert_trusted_sender(
+        self,
+        *,
+        account_id: str,
+        email_address: str,
+        label: str = "",
+        can_send_incoming: bool = True,
+        can_receive_notifications: bool = True,
+        actor_role: Role = Role.ADMIN_PARENT,
+        source_ip: str = "127.0.0.1",
+    ) -> GmailTrustedSenderRecord:
+        normalized = email_address.strip().lower()
+        if "@" not in normalized or "\r" in normalized or "\n" in normalized:
+            raise PersistenceError(
+                "Invalid email address for trusted sender.",
+                error_code="INVALID_EMAIL_ADDRESS",
+            )
+        now_iso = _utc_iso()
+        rec_id = f"gtrust-{uuid4().hex[:10]}"
+        idem_key = build_transition_idempotency_key(
+            account_id,
+            normalized,
+            "GMAIL_TRUSTED_SENDER_SAVED",
+            f"{now_iso}:{uuid4().hex}",
+        )
+        with self._writer_coordinator.acquire():
+            conn = self._open_conn(readonly=False)
+            try:
+                conn.execute("BEGIN IMMEDIATE;")
+                conn.execute(
+                    """
+                    INSERT INTO GMAIL_TRUSTED_SENDERS (
+                        id, account_id, email_address, label, can_send_incoming,
+                        can_receive_notifications, added_by, created_at_utc
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(account_id, email_address) DO UPDATE SET
+                        label = excluded.label,
+                        can_send_incoming = excluded.can_send_incoming,
+                        can_receive_notifications = excluded.can_receive_notifications;
+                    """,
+                    (
+                        rec_id,
+                        account_id,
+                        normalized,
+                        label.strip()[:80],
+                        1 if can_send_incoming else 0,
+                        1 if can_receive_notifications else 0,
+                        account_id,
+                        now_iso,
+                    ),
+                )
+                conn.execute(
+                    """
+                    INSERT INTO AUDIT_LOGS (
+                        event_id, transition_idempotency_key, timestamp_utc,
+                        actor_id, actor_role, source_ip, action, target_id,
+                        before_state_json, after_state_json, outcome
+                    ) VALUES (?, ?, ?, ?, ?, ?, 'GMAIL_TRUSTED_SENDER_SAVED', ?, '{}', ?, 'OK');
+                    """,
+                    (
+                        f"evt-{uuid4()}",
+                        idem_key,
+                        now_iso,
+                        account_id,
+                        actor_role.value,
+                        source_ip,
+                        normalized,
+                        json.dumps(
+                            {
+                                "can_send_incoming": can_send_incoming,
+                                "can_receive_notifications": can_receive_notifications,
+                            },
+                            sort_keys=True,
+                        ),
+                    ),
+                )
+                row = conn.execute(
+                    """
+                    SELECT id, account_id, email_address, label, can_send_incoming,
+                           can_receive_notifications, added_by, created_at_utc
+                    FROM GMAIL_TRUSTED_SENDERS
+                    WHERE account_id = ? AND email_address = ?;
+                    """,
+                    (account_id, normalized),
+                ).fetchone()
+                conn.commit()
+            except Exception:
+                with suppress(Exception):
+                    if conn.in_transaction:
+                        conn.rollback()
+                raise
+            finally:
+                conn.close()
+        assert row is not None
+        return GmailTrustedSenderRecord(
+            id=str(row[0]),
+            account_id=str(row[1]),
+            email_address=str(row[2]),
+            label=str(row[3]),
+            can_send_incoming=bool(row[4]),
+            can_receive_notifications=bool(row[5]),
+            added_by=str(row[6]),
+            created_at_utc=str(row[7]),
+        )
+
+    def delete_trusted_sender(
+        self,
+        *,
+        account_id: str,
+        email_address: str,
+        actor_role: Role = Role.ADMIN_PARENT,
+        source_ip: str = "127.0.0.1",
+    ) -> bool:
+        normalized = email_address.strip().lower()
+        now_iso = _utc_iso()
+        idem_key = build_transition_idempotency_key(
+            account_id,
+            normalized,
+            "GMAIL_TRUSTED_SENDER_REMOVED",
+            f"{now_iso}:{uuid4().hex}",
+        )
+        with self._writer_coordinator.acquire():
+            conn = self._open_conn(readonly=False)
+            try:
+                conn.execute("BEGIN IMMEDIATE;")
+                cur = conn.execute(
+                    """
+                    DELETE FROM GMAIL_TRUSTED_SENDERS
+                    WHERE account_id = ? AND email_address = ?;
+                    """,
+                    (account_id, normalized),
+                )
+                removed = cur.rowcount > 0
+                if removed:
+                    conn.execute(
+                        """
+                        INSERT INTO AUDIT_LOGS (
+                            event_id, transition_idempotency_key, timestamp_utc,
+                            actor_id, actor_role, source_ip, action, target_id,
+                            before_state_json, after_state_json, outcome
+                        ) VALUES (
+                            ?, ?, ?, ?, ?, ?, 'GMAIL_TRUSTED_SENDER_REMOVED', ?, '{}', '{}', 'OK'
+                        );
+                        """,
+                        (
+                            f"evt-{uuid4()}",
+                            idem_key,
+                            now_iso,
+                            account_id,
+                            actor_role.value,
+                            source_ip,
+                            normalized,
+                        ),
+                    )
+                conn.commit()
+                return removed
+            finally:
+                conn.close()
+
+    def is_sender_trusted(
+        self,
+        account_id: str,
+        email_address: str,
+        *,
+        config_trusted_senders: tuple[str, ...] = (),
+    ) -> bool:
+        normalized = email_address.strip().lower()
+        if not normalized:
+            return False
+        if normalized in {e.strip().lower() for e in config_trusted_senders}:
+            return True
+        return any(
+            t.can_send_incoming and t.email_address.lower() == normalized
+            for t in self.list_trusted_senders(account_id)
+        )
+
+    def get_authorized_recipients(
+        self,
+        account_id: str,
+        *,
+        config_recipients: tuple[str, ...] = (),
+    ) -> list[str]:
+        db_recips = [
+            t.email_address.lower()
+            for t in self.list_trusted_senders(account_id)
+            if t.can_receive_notifications
+        ]
+        merged = list(
+            dict.fromkeys(
+                [*db_recips, *(r.strip().lower() for r in config_recipients if r.strip())]
+            )
+        )
+        return merged
+
+    def check_notification_policy(
+        self,
+        *,
+        account_id: str,
+        dedup_key: str,
+        dedup_window_sec: int,
+        rate_limit_per_hour: int,
+        now_utc: datetime | None = None,
+    ) -> str | None:
+        """Return None when notification may send, else 'SKIPPED_DUPLICATE' or 'RATE_LIMITED'."""
+        resolved_now = (now_utc or datetime.now(tz=UTC)).astimezone(UTC)
+        dedup_cutoff = (resolved_now - timedelta(seconds=dedup_window_sec)).isoformat()
+        hour_cutoff = (resolved_now - timedelta(hours=1)).isoformat()
+        conn = self._open_conn(readonly=True)
+        try:
+            dup = conn.execute(
+                """
+                SELECT 1 FROM GMAIL_NOTIFICATION_LOG
+                WHERE account_id = ? AND dedup_key = ?
+                  AND delivery_status = 'SENT' AND sent_at >= ?
+                LIMIT 1;
+                """,
+                (account_id, dedup_key, dedup_cutoff),
+            ).fetchone()
+            if dup is not None:
+                return "SKIPPED_DUPLICATE"
+            count_row = conn.execute(
+                """
+                SELECT COUNT(*) FROM GMAIL_NOTIFICATION_LOG
+                WHERE account_id = ? AND delivery_status = 'SENT' AND sent_at >= ?;
+                """,
+                (account_id, hour_cutoff),
+            ).fetchone()
+            if count_row is not None and int(count_row[0]) >= rate_limit_per_hour:
+                return "RATE_LIMITED"
+            return None
+        finally:
+            conn.close()
+
+    def record_notification_log(
+        self,
+        *,
+        account_id: str,
+        notification_type: str,
+        dedup_key: str,
+        recipient: str,
+        sender_email: str,
+        subject: str,
+        rfc_message_id: str,
+        gmail_message_id: str | None,
+        delivery_status: Literal["SENT", "FAILED", "SKIPPED_DUPLICATE", "RATE_LIMITED"],
+        attempt_count: int = 1,
+        error_code: str | None = None,
+        error_detail: str | None = None,
+        sent_at: str | None = None,
+        actor_role: Role = Role.ADMIN_PARENT,
+        source_ip: str = "127.0.0.1",
+    ) -> GmailNotificationLogRecord:
+        now_iso = sent_at or _utc_iso()
+        log_id = f"gnot-{uuid4().hex[:12]}"
+        idem_key = build_transition_idempotency_key(
+            account_id,
+            dedup_key,
+            f"GMAIL_NOTIFICATION_{delivery_status}",
+            f"{now_iso}:{uuid4().hex}",
+        )
+        rec = GmailNotificationLogRecord(
+            id=log_id,
+            account_id=account_id,
+            notification_type=notification_type,
+            dedup_key=dedup_key,
+            recipient=recipient,
+            sender_email=sender_email,
+            subject=subject,
+            rfc_message_id=rfc_message_id,
+            gmail_message_id=gmail_message_id,
+            delivery_status=delivery_status,
+            attempt_count=attempt_count,
+            error_code=error_code,
+            error_detail=error_detail,
+            sent_at=now_iso,
+        )
+        with self._writer_coordinator.acquire():
+            conn = self._open_conn(readonly=False)
+            try:
+                conn.execute("BEGIN IMMEDIATE;")
+                conn.execute(
+                    """
+                    INSERT INTO GMAIL_NOTIFICATION_LOG (
+                        id, account_id, notification_type, dedup_key, recipient,
+                        sender_email, subject, rfc_message_id, gmail_message_id,
+                        delivery_status, attempt_count, error_code, error_detail, sent_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+                    """,
+                    (
+                        rec.id,
+                        rec.account_id,
+                        rec.notification_type,
+                        rec.dedup_key,
+                        rec.recipient,
+                        rec.sender_email,
+                        rec.subject,
+                        rec.rfc_message_id,
+                        rec.gmail_message_id,
+                        rec.delivery_status,
+                        rec.attempt_count,
+                        rec.error_code,
+                        rec.error_detail,
+                        rec.sent_at,
+                    ),
+                )
+                conn.execute(
+                    """
+                    INSERT INTO AUDIT_LOGS (
+                        event_id, transition_idempotency_key, timestamp_utc,
+                        actor_id, actor_role, source_ip, action, target_id,
+                        before_state_json, after_state_json, outcome
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, '{}', ?, ?);
+                    """,
+                    (
+                        f"evt-{uuid4()}",
+                        idem_key,
+                        now_iso,
+                        account_id,
+                        actor_role.value,
+                        source_ip,
+                        f"GMAIL_NOTIFICATION_{delivery_status}",
+                        rec.recipient,
+                        json.dumps(
+                            {
+                                "notification_type": rec.notification_type,
+                                "delivery_status": rec.delivery_status,
+                                "gmail_message_id": rec.gmail_message_id,
+                                "error_code": rec.error_code,
+                            },
+                            sort_keys=True,
+                        ),
+                        "OK" if rec.delivery_status == "SENT" else "FAILED",
+                    ),
+                )
+                conn.commit()
+            except Exception:
+                with suppress(Exception):
+                    if conn.in_transaction:
+                        conn.rollback()
+                raise
+            finally:
+                conn.close()
+        return rec
+
+    def list_notification_logs(
+        self,
+        account_id: str,
+        *,
+        limit: int = 50,
+    ) -> list[GmailNotificationLogRecord]:
+        conn = self._open_conn(readonly=True)
+        try:
+            rows = conn.execute(
+                """
+                SELECT id, account_id, notification_type, dedup_key, recipient,
+                       sender_email, subject, rfc_message_id, gmail_message_id,
+                       delivery_status, attempt_count, error_code, error_detail, sent_at
+                FROM GMAIL_NOTIFICATION_LOG
+                WHERE account_id = ?
+                ORDER BY sent_at DESC
+                LIMIT ?;
+                """,
+                (account_id, max(1, min(limit, 200))),
+            ).fetchall()
+            return [
+                GmailNotificationLogRecord(
+                    id=str(r[0]),
+                    account_id=str(r[1]),
+                    notification_type=str(r[2]),
+                    dedup_key=str(r[3]),
+                    recipient=str(r[4]),
+                    sender_email=str(r[5]),
+                    subject=str(r[6]),
+                    rfc_message_id=str(r[7]),
+                    gmail_message_id=str(r[8]) if r[8] is not None else None,
+                    delivery_status=r[9],
+                    attempt_count=int(r[10]),
+                    error_code=str(r[11]) if r[11] is not None else None,
+                    error_detail=str(r[12]) if r[12] is not None else None,
+                    sent_at=str(r[13]),
+                )
+                for r in rows
+            ]
+        finally:
+            conn.close()

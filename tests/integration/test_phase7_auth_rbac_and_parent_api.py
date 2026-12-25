@@ -1169,3 +1169,112 @@ def test_account_creation_duplicates_validation_rollback_and_concurrency(
         # 6. Audit logs include AUTH_ACCOUNT_CREATE denied conflict without leaking password
         audits = auth_repo.list_audit_logs(limit=100)
         assert any(a.action == "AUTH_ACCOUNT_CREATE" and a.outcome == "DENIED" for a in audits)
+
+
+def test_auth_sessions_persist_across_backend_restart_and_revoke_cleanly(tmp_path: Path) -> None:
+    """Sessions survive FastAPI restarts via hashed SQLCipher AUTH_SESSIONS rows."""
+    import hashlib
+
+    settings = _make_dev_settings(tmp_path)
+    app1 = create_app(settings)
+    with TestClient(app1) as client1:
+        # Empty/invalid credentials rejected cleanly
+        bad_resp = client1.post(
+            "/api/v1/auth/login",
+            json={"username": "parent-admin", "password": "wrong-password"},
+        )
+        assert bad_resp.status_code == 401
+        empty_resp = client1.post(
+            "/api/v1/auth/login",
+            json={"username": "", "password": ""},
+        )
+        assert empty_resp.status_code == 422
+
+        login_resp = client1.post(
+            "/api/v1/auth/login",
+            json={
+                "username": "parent-admin",
+                "password": "CorrectHorseBattery99!",
+            },
+        )
+        assert login_resp.status_code == 200
+        set_cookie_header = login_resp.headers.get("set-cookie", "").lower()
+        assert "max-age=" in set_cookie_header
+        assert "httponly" in set_cookie_header
+
+        session_cookie = client1.cookies.get("homeguard_session")
+        assert session_cookie is not None
+        login_data = login_resp.json()
+        csrf_token = login_data["csrf_token"]
+
+        # Only SHA-256 hash is persisted in SQLCipher (raw session ID never stored)
+        auth_repo: AuthRepository = app1.state.auth_repository
+        hashed_sid = hashlib.sha256(session_cookie.encode("utf-8")).hexdigest()
+        assert auth_repo.get_auth_session_by_hash(session_cookie) is None
+        assert auth_repo.get_auth_session_by_hash(hashed_sid) is not None
+
+    # Simulate backend restart with a brand-new FastAPI instance & fresh in-memory session dict
+    app2 = create_app(settings)
+    with TestClient(app2) as client2:
+        client2.cookies.set("homeguard_session", session_cookie)
+        me_resp = client2.get("/api/v1/auth/me")
+        assert me_resp.status_code == 200
+        me_data = me_resp.json()
+        assert me_data["account_id"] == login_data["account_id"]
+        assert me_data["csrf_token"] == csrf_token
+
+        # CSRF protection enforced on logout
+        no_csrf = client2.post("/api/v1/auth/logout")
+        assert no_csrf.status_code == 403
+
+        # Logout revokes session from memory AND persistent storage
+        logout_resp = client2.post(
+            "/api/v1/auth/logout",
+            headers={"X-CSRF-Token": csrf_token},
+        )
+        assert logout_resp.status_code == 200
+
+        # Invalid/revoked cookie now returns 401
+        after_logout = client2.get("/api/v1/auth/me")
+        assert after_logout.status_code == 401
+
+    app3 = create_app(settings)
+    with TestClient(app3) as client3:
+        client3.cookies.set("homeguard_session", session_cookie)
+        assert client3.get("/api/v1/auth/me").status_code == 401
+
+
+def test_auth_session_expiry_and_reason_codes() -> None:
+    """Idle and max-lifetime expiration return accurate safe reason codes."""
+    now = [1000.0]
+    store = AuthSessionStore(
+        idle_timeout_sec=60.0,
+        max_lifetime_sec=180.0,
+        step_up_ttl_sec=30.0,
+        monotonic_sec_fn=lambda: now[0],
+    )
+    assert store.get_valid_session_with_reason(None) == (None, "missing_cookie")
+    assert store.get_valid_session_with_reason("unknown-id") == (None, "not_found")
+
+    sess = store.create_session(
+        account_id="acc-1",
+        username="parent",
+        role=Role.ADMIN_PARENT,
+        grant_step_up=True,
+    )
+    got, reason = store.get_valid_session_with_reason(sess.session_id)
+    assert got is not None and reason == "valid"
+
+    now[0] += 61.0
+    assert store.get_valid_session_with_reason(sess.session_id) == (None, "idle_expired")
+
+    sess2 = store.create_session(
+        account_id="acc-1",
+        username="parent",
+        role=Role.ADMIN_PARENT,
+    )
+    for _ in range(4):
+        now[0] += 50.0
+        result = store.get_valid_session_with_reason(sess2.session_id)
+    assert result == (None, "max_expired")
+

@@ -50,6 +50,14 @@ from homeguard.persistence.errors import (
     SqlCipherUnavailableError,
     StorageHealthError,
 )
+from homeguard.persistence.intelligence_repository import (
+    HouseholdExceptionRecord,
+    HouseholdPolicyRecord,
+    IntelligenceDecisionRecord,
+    IntelligenceRepository,
+    OrchestratedActionRecord,
+    TaskStepRuleRecord,
+)
 from homeguard.persistence.keys import (
     DekRetirementAuthorization,
     DerivedBackupKeys,
@@ -144,7 +152,13 @@ __all__ = [
     "DoorEventRecord",
     "DoorEventRepository",
     "EXPECTED_CORE_TABLES",
+    "HouseholdExceptionRecord",
+    "HouseholdPolicyRecord",
+    "IntelligenceDecisionRecord",
+    "IntelligenceRepository",
     "InvalidSessionTransitionError",
+    "OrchestratedActionRecord",
+    "TaskStepRuleRecord",
     "JOURNAL_VERSION",
     "KeyProvider",
     "KeyProviderCapabilities",

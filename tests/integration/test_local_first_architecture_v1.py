@@ -29,10 +29,11 @@ from homeguard.config.settings import (
 from homeguard.domain.enums import EnvironmentMode
 from homeguard.gateway import EgressBlockedError, IntegrationGateway
 from homeguard.gmail.oauth_client import (
-    GMAIL_READONLY_SCOPE,
+    GMAIL_REQUIRED_SCOPES,
     GmailOAuthClient,
     GmailSyncService,
     HttpResponseData,
+    QueryParams,
 )
 from homeguard.persistence.connection import assert_not_plaintext_sqlite
 
@@ -163,7 +164,7 @@ class _FakeGmailHttp:
                 "refresh_token": "ref-1",
                 "expires_in": 3600,
                 "token_type": "Bearer",
-                "scope": GMAIL_READONLY_SCOPE,
+                "scope": GMAIL_REQUIRED_SCOPES,
             },
         )
 
@@ -171,11 +172,28 @@ class _FakeGmailHttp:
         self,
         url: str,
         *,
-        params: dict[str, str] | None = None,
+        params: QueryParams = None,
         headers: dict[str, str] | None = None,
         timeout_sec: float = 10.0,
     ) -> HttpResponseData:
+        if url.endswith("/profile"):
+            return HttpResponseData(
+                status_code=200,
+                body={"emailAddress": "guardhome76@gmail.com", "historyId": "100"},
+            )
+        if url.endswith("/history"):
+            return HttpResponseData(status_code=200, body={"historyId": "100"})
         return HttpResponseData(status_code=200, body={"messages": []})
+
+    def post_json(
+        self,
+        url: str,
+        *,
+        json_body: dict[str, Any],
+        headers: dict[str, str] | None = None,
+        timeout_sec: float = 10.0,
+    ) -> HttpResponseData:
+        return HttpResponseData(status_code=200, body={"id": "sent-1"})
 
 
 def test_integration_gateway_rejects_unauthorized_egress_and_cloud_llm() -> None:

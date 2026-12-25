@@ -826,3 +826,230 @@ class AuthRepository:
             )
             for row in rows
         ]
+
+    # --- Persistent hashed auth sessions (raw session IDs are never stored) ---
+
+    def upsert_auth_session(
+        self,
+        *,
+        session_id_hash: str,
+        account_id: str,
+        username: str,
+        role: Role,
+        csrf_token: str,
+        created_at_epoch_sec: float,
+        last_seen_at_epoch_sec: float,
+        step_up_at_epoch_sec: float | None,
+        totp_enrollment_pending: bool,
+    ) -> None:
+        with self._writer_coordinator.acquire():
+            conn = self._open_conn(readonly=False)
+            try:
+                conn.execute("BEGIN IMMEDIATE;")
+                conn.execute(
+                    """
+                    INSERT INTO AUTH_SESSIONS (
+                        session_id_hash, account_id, username, role, csrf_token,
+                        created_at_epoch_sec, last_seen_at_epoch_sec,
+                        step_up_at_epoch_sec, totp_enrollment_pending
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(session_id_hash) DO UPDATE SET
+                        last_seen_at_epoch_sec = excluded.last_seen_at_epoch_sec,
+                        step_up_at_epoch_sec = excluded.step_up_at_epoch_sec,
+                        totp_enrollment_pending = excluded.totp_enrollment_pending;
+                    """,
+                    (
+                        session_id_hash,
+                        account_id,
+                        username,
+                        role.value,
+                        csrf_token,
+                        float(created_at_epoch_sec),
+                        float(last_seen_at_epoch_sec),
+                        float(step_up_at_epoch_sec) if step_up_at_epoch_sec is not None else None,
+                        1 if totp_enrollment_pending else 0,
+                    ),
+                )
+                conn.commit()
+            except Exception as exc:
+                with suppress(Exception):
+                    if conn.in_transaction:
+                        conn.rollback()
+                raise _classify_sqlcipher_write_error(
+                    exc, operation="upsert_auth_session", correlation_id=uuid4().hex[:12]
+                ) from exc
+            finally:
+                conn.close()
+
+    def get_auth_session_by_hash(
+        self,
+        session_id_hash: str,
+    ) -> tuple[str, str, Role, str, float, float, float | None, bool] | None:
+        conn = self._open_conn(readonly=True)
+        try:
+            row = conn.execute(
+                """
+                SELECT account_id, username, role, csrf_token,
+                       created_at_epoch_sec, last_seen_at_epoch_sec,
+                       step_up_at_epoch_sec, totp_enrollment_pending
+                FROM AUTH_SESSIONS
+                WHERE session_id_hash = ?;
+                """,
+                (session_id_hash,),
+            ).fetchone()
+        finally:
+            conn.close()
+        if row is None:
+            return None
+        return (
+            str(row[0]),
+            str(row[1]),
+            Role(str(row[2])),
+            str(row[3]),
+            float(row[4]),
+            float(row[5]),
+            float(row[6]) if row[6] is not None else None,
+            bool(int(row[7])),
+        )
+
+    def touch_auth_session(self, session_id_hash: str, last_seen_at_epoch_sec: float) -> None:
+        with self._writer_coordinator.acquire():
+            conn = self._open_conn(readonly=False)
+            try:
+                conn.execute("BEGIN IMMEDIATE;")
+                conn.execute(
+                    "UPDATE AUTH_SESSIONS SET last_seen_at_epoch_sec = ? "
+                    "WHERE session_id_hash = ?;",
+                    (float(last_seen_at_epoch_sec), session_id_hash),
+                )
+                conn.commit()
+            except Exception as exc:
+                with suppress(Exception):
+                    if conn.in_transaction:
+                        conn.rollback()
+                raise _classify_sqlcipher_write_error(
+                    exc, operation="touch_auth_session", correlation_id=uuid4().hex[:12]
+                ) from exc
+            finally:
+                conn.close()
+
+    def update_auth_session_step_up(
+        self,
+        session_id_hash: str,
+        step_up_at_epoch_sec: float,
+    ) -> None:
+        with self._writer_coordinator.acquire():
+            conn = self._open_conn(readonly=False)
+            try:
+                conn.execute("BEGIN IMMEDIATE;")
+                conn.execute(
+                    "UPDATE AUTH_SESSIONS SET step_up_at_epoch_sec = ? "
+                    "WHERE session_id_hash = ?;",
+                    (float(step_up_at_epoch_sec), session_id_hash),
+                )
+                conn.commit()
+            except Exception as exc:
+                with suppress(Exception):
+                    if conn.in_transaction:
+                        conn.rollback()
+                raise _classify_sqlcipher_write_error(
+                    exc, operation="update_auth_session_step_up", correlation_id=uuid4().hex[:12]
+                ) from exc
+            finally:
+                conn.close()
+
+    def clear_auth_session_totp_pending(self, session_id_hash: str) -> None:
+        with self._writer_coordinator.acquire():
+            conn = self._open_conn(readonly=False)
+            try:
+                conn.execute("BEGIN IMMEDIATE;")
+                conn.execute(
+                    "UPDATE AUTH_SESSIONS SET totp_enrollment_pending = 0 "
+                    "WHERE session_id_hash = ?;",
+                    (session_id_hash,),
+                )
+                conn.commit()
+            except Exception as exc:
+                with suppress(Exception):
+                    if conn.in_transaction:
+                        conn.rollback()
+                raise _classify_sqlcipher_write_error(
+                    exc,
+                    operation="clear_auth_session_totp_pending",
+                    correlation_id=uuid4().hex[:12],
+                ) from exc
+            finally:
+                conn.close()
+
+    def delete_auth_session(self, session_id_hash: str) -> None:
+        with self._writer_coordinator.acquire():
+            conn = self._open_conn(readonly=False)
+            try:
+                conn.execute("BEGIN IMMEDIATE;")
+                conn.execute(
+                    "DELETE FROM AUTH_SESSIONS WHERE session_id_hash = ?;",
+                    (session_id_hash,),
+                )
+                conn.commit()
+            except Exception as exc:
+                with suppress(Exception):
+                    if conn.in_transaction:
+                        conn.rollback()
+                raise _classify_sqlcipher_write_error(
+                    exc, operation="delete_auth_session", correlation_id=uuid4().hex[:12]
+                ) from exc
+            finally:
+                conn.close()
+
+    def delete_account_auth_sessions(self, account_id: str) -> int:
+        with self._writer_coordinator.acquire():
+            conn = self._open_conn(readonly=False)
+            try:
+                conn.execute("BEGIN IMMEDIATE;")
+                cur = conn.execute(
+                    "DELETE FROM AUTH_SESSIONS WHERE account_id = ?;",
+                    (account_id,),
+                )
+                deleted = int(cur.rowcount or 0)
+                conn.commit()
+                return deleted
+            except Exception as exc:
+                with suppress(Exception):
+                    if conn.in_transaction:
+                        conn.rollback()
+                raise _classify_sqlcipher_write_error(
+                    exc, operation="delete_account_auth_sessions", correlation_id=uuid4().hex[:12]
+                ) from exc
+            finally:
+                conn.close()
+
+    def prune_expired_auth_sessions(
+        self,
+        *,
+        now_epoch_sec: float,
+        idle_timeout_sec: float,
+        max_lifetime_sec: float,
+    ) -> int:
+        idle_cutoff = float(now_epoch_sec) - float(idle_timeout_sec)
+        max_cutoff = float(now_epoch_sec) - float(max_lifetime_sec)
+        with self._writer_coordinator.acquire():
+            conn = self._open_conn(readonly=False)
+            try:
+                conn.execute("BEGIN IMMEDIATE;")
+                cur = conn.execute(
+                    "DELETE FROM AUTH_SESSIONS "
+                    "WHERE last_seen_at_epoch_sec < ? OR created_at_epoch_sec < ?;",
+                    (idle_cutoff, max_cutoff),
+                )
+                deleted = int(cur.rowcount or 0)
+                conn.commit()
+                return deleted
+            except Exception as exc:
+                with suppress(Exception):
+                    if conn.in_transaction:
+                        conn.rollback()
+                raise _classify_sqlcipher_write_error(
+                    exc, operation="prune_expired_auth_sessions", correlation_id=uuid4().hex[:12]
+                ) from exc
+            finally:
+                conn.close()

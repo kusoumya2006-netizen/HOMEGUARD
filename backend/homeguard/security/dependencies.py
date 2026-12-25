@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Callable
 
 from fastapi import Depends, HTTPException, Request, status
 
+from homeguard.config.logging import log_diagnostic
 from homeguard.config.settings import HomeguardSettings
 from homeguard.persistence.auth_repository import AuthRepository
 from homeguard.persistence.errors import PersistenceError
@@ -16,6 +18,8 @@ from homeguard.security.sessions import (
     AuthSession,
     AuthSessionStore,
 )
+
+logger = logging.getLogger(__name__)
 
 
 def get_session_store(request: Request) -> AuthSessionStore:
@@ -32,11 +36,34 @@ def require_authenticated_session_allow_pending(request: Request) -> AuthSession
     """Require valid session cookie, permitting accounts still finishing mandatory TOTP setup."""
     store = get_session_store(request)
     cookie_val = request.cookies.get(SESSION_COOKIE_NAME)
-    session = store.get_valid_session(cookie_val)
+    session, reason = store.get_valid_session_with_reason(cookie_val)
     if session is None:
+        reason_code = {
+            "missing_cookie": "AUTH_MISSING_COOKIE",
+            "not_found": "AUTH_SESSION_NOT_FOUND",
+            "idle_expired": "AUTH_SESSION_IDLE_EXPIRED",
+            "max_expired": "AUTH_SESSION_MAX_EXPIRED",
+        }.get(reason, "AUTH_UNAUTHORIZED")
+        log_diagnostic(
+            logger,
+            logging.INFO if reason == "missing_cookie" else logging.WARNING,
+            "security_audit",
+            fields={
+                "outcome": "rejected",
+                "error_code": reason_code,
+                "method": request.method,
+                "path": request.url.path,
+                "status_code": status.HTTP_401_UNAUTHORIZED,
+            },
+        )
+        detail = (
+            "Session expired. Please sign in again."
+            if reason in {"idle_expired", "max_expired"}
+            else "Authentication required."
+        )
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Authentication required.",
+            detail=detail,
         )
     repo = getattr(request.app.state, "auth_repository", None)
     if isinstance(repo, AuthRepository):
@@ -49,6 +76,18 @@ def require_authenticated_session_allow_pending(request: Request) -> AuthSession
             ) from exc
         if account is None or not account.active:
             store.revoke_account_sessions(session.account_id)
+            log_diagnostic(
+                logger,
+                logging.WARNING,
+                "security_audit",
+                fields={
+                    "outcome": "rejected",
+                    "error_code": "AUTH_ACCOUNT_INACTIVE",
+                    "method": request.method,
+                    "path": request.url.path,
+                    "status_code": status.HTTP_401_UNAUTHORIZED,
+                },
+            )
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
                 detail="Authentication required.",

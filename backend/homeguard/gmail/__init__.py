@@ -1,4 +1,4 @@
-"""Local-first read-only Gmail integration & Weekly Routine Intelligence."""
+"""Local-first Gmail OAuth 2.0 (readonly + send), incremental sync, notifications & intelligence."""
 
 from homeguard.gmail.intelligence import (
     GMAIL_CATEGORIES,
@@ -13,8 +13,14 @@ from homeguard.gmail.intelligence import (
     analyze_email_message,
     compute_task_fingerprint,
 )
+from homeguard.gmail.notifier import (
+    GmailNotificationService,
+    build_rfc2822_email_raw,
+)
 from homeguard.gmail.oauth_client import (
     GMAIL_READONLY_SCOPE,
+    GMAIL_REQUIRED_SCOPES,
+    GMAIL_SEND_SCOPE,
     GmailAuthError,
     GmailOAuthClient,
     GmailOAuthNotConfiguredError,
@@ -24,7 +30,10 @@ from homeguard.gmail.oauth_client import (
 )
 from homeguard.gmail.repository import (
     GmailConnectionView,
+    GmailNotificationLogRecord,
+    GmailProcessedMessageRecord,
     GmailRepository,
+    GmailTrustedSenderRecord,
     ProposedWeeklyTaskRecord,
 )
 from homeguard.gmail.weekly_planner import (
@@ -37,6 +46,8 @@ from homeguard.gmail.weekly_planner import (
 __all__ = [
     "GMAIL_CATEGORIES",
     "GMAIL_READONLY_SCOPE",
+    "GMAIL_REQUIRED_SCOPES",
+    "GMAIL_SEND_SCOPE",
     "ActivityKind",
     "EmailAnalysisResult",
     "EmailMessageInput",
@@ -44,10 +55,14 @@ __all__ = [
     "ExtractionConfidence",
     "GmailAuthError",
     "GmailConnectionView",
+    "GmailNotificationLogRecord",
+    "GmailNotificationService",
     "GmailOAuthClient",
     "GmailOAuthNotConfiguredError",
+    "GmailProcessedMessageRecord",
     "GmailRepository",
     "GmailSyncService",
+    "GmailTrustedSenderRecord",
     "HttpTransport",
     "HttpxTransport",
     "PlacementSuggestion",
@@ -58,6 +73,7 @@ __all__ = [
     "TaskWeekday",
     "WeeklyPlanSummary",
     "analyze_email_message",
+    "build_rfc2822_email_raw",
     "build_weekly_plan",
     "compute_task_fingerprint",
 ]

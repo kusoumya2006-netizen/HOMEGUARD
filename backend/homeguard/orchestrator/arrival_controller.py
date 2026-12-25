@@ -13,7 +13,6 @@ from homeguard.adapters.button.models import ButtonAction, ButtonEvent
 from homeguard.adapters.button.ports import ButtonInputPort
 from homeguard.adapters.door.models import AdapterHealthState, DoorEvent, DoorEventType
 from homeguard.adapters.door.ports import DoorAdapterPort
-from homeguard.adapters.door.simulator import SimulatorAdapter
 from homeguard.config.logging import log_diagnostic
 from homeguard.config.settings import CaregiverPolicySettings
 from homeguard.domain.enums import ArrivalStatus, FsmState, Role
@@ -92,12 +91,21 @@ class ArrivalController:
         self._safety_coordinator: SafetyCoordinator | None = None
         self._ram_session_id: str | None = None
         self._ram_fsm_state: FsmState = FsmState.IDLE
+        self._step_block_checker: Callable[[str, str], tuple[bool, str | None]] | None = None
 
         self._runner = routine_runner or DeterministicRoutineRunner(
             repository,
             on_db_failure=self._enter_degraded_recovery_mode,
             utc_now_fn=utc_now_fn,
         )
+
+    def attach_step_block_checker(
+        self,
+        checker: Callable[[str, str], tuple[bool, str | None]] | None,
+    ) -> None:
+        """Bind policy/dependency step-completion checker to controller & runner."""
+        self._step_block_checker = checker
+        self._runner.attach_step_block_checker(checker)
 
     @property
     def is_degraded(self) -> bool:
@@ -154,11 +162,10 @@ class ArrivalController:
         """Reset RAM session state and cooldown after durable AUDIT_LOGS clearance."""
         self._ram_session_id = None
         self._ram_fsm_state = FsmState.IDLE
-        if isinstance(self._door_adapter, SimulatorAdapter):
-            self._door_adapter.cooldown.set_active_session(
-                self._door_adapter.default_door_id,
-                False,
-            )
+        self._sync_door_active_session(
+            str(getattr(self._door_adapter, "default_door_id", "front_door")),
+            False,
+        )
 
     def sync_persisted_session_state(
         self,
@@ -168,22 +175,15 @@ class ArrivalController:
         ended: bool = False,
     ) -> None:
         """Synchronize RAM session state and door cooldown after parent API updates."""
+        door_id = str(getattr(self._door_adapter, "default_door_id", "front_door"))
         if ended or fsm_state in (FsmState.SESSION_COMPLETE, FsmState.IDLE):
             self._ram_session_id = None
             self._ram_fsm_state = FsmState.IDLE
-            if isinstance(self._door_adapter, SimulatorAdapter):
-                self._door_adapter.cooldown.set_active_session(
-                    self._door_adapter.default_door_id,
-                    False,
-                )
+            self._sync_door_active_session(door_id, False)
             return
         self._ram_session_id = session_id
         self._ram_fsm_state = fsm_state
-        if isinstance(self._door_adapter, SimulatorAdapter):
-            self._door_adapter.cooldown.set_active_session(
-                self._door_adapter.default_door_id,
-                True,
-            )
+        self._sync_door_active_session(door_id, True)
 
     def detach_adapters(self) -> None:
         """Unsubscribe from any attached door or button adapters."""
@@ -213,8 +213,11 @@ class ArrivalController:
                     self._ram_fsm_state = FsmState.EMERGENCY_ACTIVE
                 else:
                     self._ram_fsm_state = active.fsm_state
-                if isinstance(self._door_adapter, SimulatorAdapter):
-                    self._sync_door_active_session(self._door_adapter.default_door_id, True)
+                if self._door_adapter is not None:
+                    self._sync_door_active_session(
+                        str(getattr(self._door_adapter, "default_door_id", "front_door")),
+                        True,
+                    )
             elif (
                 self._safety_coordinator is not None
                 and self._safety_coordinator.is_emergency_active
@@ -275,8 +278,9 @@ class ArrivalController:
             )
 
     def _sync_door_active_session(self, door_id: str, active: bool) -> None:
-        if isinstance(self._door_adapter, SimulatorAdapter):
-            self._door_adapter.cooldown.set_active_session(door_id, active)
+        cooldown = getattr(self._door_adapter, "cooldown", None)
+        if cooldown is not None and hasattr(cooldown, "set_active_session"):
+            cooldown.set_active_session(door_id, active)
 
     def _emit_static_prompt(self, clip_id: str, message: str) -> None:
         if self._prompt_player is not None:
@@ -574,9 +578,9 @@ class ArrivalController:
             self._ram_session_id = None
             self._ram_fsm_state = FsmState.IDLE
 
-            if isinstance(self._door_adapter, SimulatorAdapter):
-                self._door_adapter.cooldown.set_active_session(
-                    self._door_adapter.default_door_id,
+            if self._door_adapter is not None:
+                self._sync_door_active_session(
+                    str(getattr(self._door_adapter, "default_door_id", "front_door")),
                     False,
                 )
             self._emit_static_prompt(
@@ -649,9 +653,9 @@ class ArrivalController:
                         result.next_step.prompt_template,
                     )
 
-            if result.session_completed and isinstance(self._door_adapter, SimulatorAdapter):
-                self._door_adapter.cooldown.set_active_session(
-                    self._door_adapter.default_door_id,
+            if result.session_completed and self._door_adapter is not None:
+                self._sync_door_active_session(
+                    str(getattr(self._door_adapter, "default_door_id", "front_door")),
                     False,
                 )
 
@@ -735,11 +739,7 @@ class ArrivalController:
                     self._ram_session_id = None
                     self._ram_fsm_state = FsmState.IDLE
                     self._sync_door_active_session(
-                        (
-                            self._door_adapter.default_door_id
-                            if isinstance(self._door_adapter, SimulatorAdapter)
-                            else "front_door"
-                        ),
+                        str(getattr(self._door_adapter, "default_door_id", "front_door")),
                         False,
                     )
             session = active_session or self._repository.get_latest_session_for_date(
@@ -891,6 +891,12 @@ class ArrivalController:
             )
             if eval_res is None:
                 return None, None
+            if self._step_block_checker is not None:
+                allowed, block_reason = self._step_block_checker(target_id, current_step.id)
+                if not allowed:
+                    raise InvalidSessionTransitionError(
+                        block_reason or "Routine step is currently blocked."
+                    )
             try:
                 persisted = self._repository.record_verified_step_outcome(
                     session_id=target_id,
@@ -940,6 +946,12 @@ class ArrivalController:
             )
             if eval_res is None:
                 return None, None
+            if self._step_block_checker is not None:
+                allowed, block_reason = self._step_block_checker(target_id, step_id)
+                if not allowed:
+                    raise InvalidSessionTransitionError(
+                        block_reason or "Routine step is currently blocked."
+                    )
             try:
                 persisted = self._repository.record_verified_step_outcome(
                     session_id=target_id,

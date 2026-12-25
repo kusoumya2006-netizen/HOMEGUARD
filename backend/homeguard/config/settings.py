@@ -314,6 +314,64 @@ def _build_flat_env_bridge() -> dict[str, Any]:
             data["security"] = {"cors_allowed_origins": raw_origins}
     if "HOMEGUARD_DEV_DB_KEY_PLACEHOLDER" in os.environ:
         data["dev_db_key_placeholder"] = os.environ["HOMEGUARD_DEV_DB_KEY_PLACEHOLDER"]
+
+    ha_overrides: dict[str, Any] = {}
+    if (
+        "HOMEGUARD_HA_BASE_URL" in os.environ
+        and "HOMEGUARD_HOME_ASSISTANT__BASE_URL" not in os.environ
+    ):
+        ha_overrides["base_url"] = os.environ["HOMEGUARD_HA_BASE_URL"]
+    elif (
+        "HOME_ASSISTANT_URL" in os.environ
+        and "HOMEGUARD_HOME_ASSISTANT__BASE_URL" not in os.environ
+    ):
+        ha_overrides["base_url"] = os.environ["HOME_ASSISTANT_URL"]
+
+    if (
+        "HOMEGUARD_HA_TOKEN" in os.environ
+        and "HOMEGUARD_HOME_ASSISTANT__TOKEN" not in os.environ
+    ):
+        ha_overrides["token"] = os.environ["HOMEGUARD_HA_TOKEN"]
+    elif (
+        "HOME_ASSISTANT_TOKEN" in os.environ
+        and "HOMEGUARD_HOME_ASSISTANT__TOKEN" not in os.environ
+    ):
+        ha_overrides["token"] = os.environ["HOME_ASSISTANT_TOKEN"]
+
+    if (
+        "HOMEGUARD_HA_MEROSS_ENTITY_ID" in os.environ
+        and "HOMEGUARD_HOME_ASSISTANT__MEROSS_ENTITY_ID" not in os.environ
+    ):
+        raw_meross = os.environ["HOMEGUARD_HA_MEROSS_ENTITY_ID"].strip()
+        if raw_meross:
+            ha_overrides["meross_entity_id"] = raw_meross
+
+    if (
+        "HOMEGUARD_HA_ALLOWED_SWITCH_IDS" in os.environ
+        and "HOMEGUARD_HOME_ASSISTANT__ALLOWED_SWITCH_ENTITY_IDS" not in os.environ
+    ):
+        raw_allowed = [
+            item.strip()
+            for item in os.environ["HOMEGUARD_HA_ALLOWED_SWITCH_IDS"].split(",")
+            if item.strip()
+        ]
+        if raw_allowed:
+            ha_overrides["allowed_switch_entity_ids"] = tuple(dict.fromkeys(raw_allowed))
+
+    if (
+        "HOMEGUARD_HA_ENABLED" in os.environ
+        and "HOMEGUARD_HOME_ASSISTANT__ENABLED" not in os.environ
+    ):
+        ha_overrides["enabled"] = os.environ["HOMEGUARD_HA_ENABLED"]
+    elif (
+        ha_overrides.get("base_url")
+        and ha_overrides.get("token")
+        and "HOMEGUARD_HOME_ASSISTANT__ENABLED" not in os.environ
+    ):
+        ha_overrides["enabled"] = True
+
+    if ha_overrides:
+        data["home_assistant"] = ha_overrides
     return data
 
 
@@ -406,11 +464,11 @@ class AdaptersSettings(BaseModel):
             "DEVELOPMENT/TEST and disabled/forbidden in LOCAL_APPLIANCE."
         ),
     )
-    door_provider: Literal["simulator", "deferred_client"] = Field(
+    door_provider: Literal["simulator", "home_assistant", "deferred_client"] = Field(
         default="simulator",
         description=(
-            "Door adapter provider selection. Defaults to simulator; deferred_client fails closed "
-            "as OFFLINE until client API specification and credentials are provided."
+            "Door adapter provider selection. Defaults to simulator; home_assistant connects over "
+            "local HA REST/WebSocket; deferred_client fails closed as OFFLINE until client spec."
         ),
     )
     speech_provider: Literal["simulator", "macos_native"] = Field(
@@ -557,7 +615,7 @@ class SecuritySettings(BaseModel):
 
 
 class GmailSettings(BaseModel):
-    """Local-first read-only Gmail OAuth 2.0 and weekly routine intelligence settings."""
+    """Local-first Gmail OAuth 2.0 (readonly + send), incremental sync & notification settings."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -572,29 +630,90 @@ class GmailSettings(BaseModel):
         description="Optional Google OAuth 2.0 client_secret (never serialized or logged).",
     )
     redirect_uri: str = Field(
-        default="http://127.0.0.1:5173/gmail-callback",
+        default="http://127.0.0.1:5173/api/integrations/gmail/callback",
         min_length=8,
         max_length=256,
         description="OAuth 2.0 callback URI registered in Google Cloud Console.",
     )
+    dedicated_account_email: str = Field(
+        default="guardhome76@gmail.com",
+        min_length=5,
+        max_length=254,
+        description="Required dedicated HOMEGUARD Gmail account email verified at OAuth callback.",
+    )
+    trusted_senders: tuple[str, ...] = Field(
+        default=(),
+        description="Approved parent / trusted sender emails allowed to emit GMAIL_INCOMING_EMAIL.",
+    )
+    authorized_recipients: tuple[str, ...] = Field(
+        default=(),
+        description="Authorized parent inbox emails allowed to receive HOMEGUARD notifications.",
+    )
     max_messages_per_sync: int = Field(
-        default=25,
+        default=20,
         ge=1,
         le=100,
-        description="Maximum Gmail messages fetched per parent-initiated sync.",
+        description="Maximum Gmail messages fetched per sync page batch (default 20).",
     )
     sync_lookback_days: int = Field(
         default=14,
         ge=1,
         le=60,
-        description="Gmail search window in days for recent household/school updates.",
+        description="Gmail search window in days for fallback queries.",
+    )
+    sync_interval_seconds: int = Field(
+        default=300,
+        ge=60,
+        le=3600,
+        description="Scheduled incremental history sync interval in seconds (v1).",
+    )
+    notification_rate_limit_per_hour: int = Field(
+        default=10,
+        ge=1,
+        le=100,
+        description="Maximum outbound alert emails allowed per hour.",
+    )
+    notification_dedup_window_sec: int = Field(
+        default=900,
+        ge=30,
+        le=86400,
+        description="Deduplication cooldown window in seconds for identical notifications.",
     )
     request_timeout_sec: float = Field(
         default=10.0,
         ge=1.0,
         le=30.0,
-        description="Bounded HTTPS timeout in seconds for OAuth & Gmail read requests.",
+        description="Bounded HTTPS timeout in seconds for OAuth & Gmail API requests.",
     )
+    authorize_trusted_content_retrieval: bool = Field(
+        default=False,
+        description=(
+            "Explicit parent opt-in to fetch format=full strictly in memory for verified trusted "
+            "senders during sync; untrusted senders always remain metadata-only and raw bodies "
+            "are never persisted or logged."
+        ),
+    )
+
+    @field_validator("dedicated_account_email", mode="before")
+    @classmethod
+    def _normalize_dedicated_email(cls, value: Any) -> str:
+        cleaned = str(value or "guardhome76@gmail.com").strip().lower()
+        if "@" not in cleaned:
+            raise ValueError("dedicated_account_email must be a valid email address.")
+        return cleaned
+
+    @field_validator("trusted_senders", "authorized_recipients", mode="before")
+    @classmethod
+    def _parse_email_tuple(cls, value: Any) -> tuple[str, ...]:
+        if value is None or value == "":
+            return ()
+        items = value.split(",") if isinstance(value, str) else list(value)
+        cleaned = [
+            str(item).strip().lower()
+            for item in items
+            if str(item).strip() and "@" in str(item)
+        ]
+        return tuple(dict.fromkeys(cleaned))
 
     @property
     def oauth_configured(self) -> bool:
@@ -603,13 +722,13 @@ class GmailSettings(BaseModel):
 
 
 class HomeAssistantSettings(BaseModel):
-    """Local Home Assistant REST integration configuration (host/LAN only)."""
+    """Local Home Assistant REST and WebSocket integration configuration (host/LAN only)."""
 
     model_config = ConfigDict(extra="forbid")
 
     enabled: bool = Field(
         default=False,
-        description="Enable live Home Assistant REST polling & capability-checked controls.",
+        description="Enable live Home Assistant REST & WebSocket integration.",
     )
     base_url: str | None = Field(
         default=None,
@@ -620,6 +739,97 @@ class HomeAssistantSettings(BaseModel):
         exclude=True,
         repr=False,
         description="Long-lived Home Assistant token (never logged or returned to UI).",
+    )
+    verify_tls: bool = Field(default=True)
+    request_timeout_sec: float = Field(default=5.0, ge=1.0, le=30.0)
+    connect_timeout_sec: float = Field(default=5.0, ge=0.5, le=30.0)
+    stale_event_timeout_sec: float = Field(
+        default=300.0,
+        ge=5.0,
+        le=3600.0,
+        description="Maximum allowed age in seconds before lock/door state is marked stale.",
+    )
+    ws_reconnect_base_delay_sec: float = Field(default=1.0, ge=0.05, le=30.0)
+    ws_reconnect_max_delay_sec: float = Field(default=30.0, ge=0.5, le=300.0)
+    ws_heartbeat_interval_sec: float = Field(default=30.0, ge=5.0, le=120.0)
+    lock_entity_id: str | None = Field(
+        default=None,
+        description="Optional explicit HA lock entity ID; auto-discovered if omitted.",
+    )
+    door_entity_id: str | None = Field(
+        default=None,
+        description="Optional HA door contact binary_sensor entity ID (never inferred from lock).",
+    )
+    battery_entity_id: str | None = Field(
+        default=None,
+        description="Optional HA battery sensor entity ID paired with the smart lock.",
+    )
+    availability_entity_id: str | None = Field(
+        default=None,
+        description="Optional HA availability status entity ID (e.g. input_select or sensor).",
+    )
+    meross_entity_id: str | None = Field(
+        default=None,
+        description=(
+            "Optional HA entity ID for the Meross MSS110 smart plug "
+            "(discovered dynamically from Home Assistant if omitted)."
+        ),
+    )
+    allowed_switch_entity_ids: tuple[str, ...] = Field(
+        default=(),
+        description=(
+            "Explicit allowlist of HA switch entity IDs permitted for authorized ON/OFF actions."
+        ),
+    )
+    lock_monitoring_only: bool = Field(
+        default=True,
+        description="Keep lock monitoring-only by default (no automatic or unauthorized unlock).",
+    )
+
+    @field_validator("meross_entity_id")
+    @classmethod
+    def _validate_meross_entity_id(cls, value: str | None) -> str | None:
+        if value is None or not value.strip():
+            return None
+        cleaned = value.strip()
+        if "." not in cleaned or cleaned.startswith("lock."):
+            raise ValueError(
+                "meross_entity_id must be a valid non-lock Home Assistant entity ID "
+                "(e.g. switch.<object_id>)."
+            )
+        return cleaned
+
+    @field_validator("allowed_switch_entity_ids", mode="before")
+    @classmethod
+    def _validate_allowed_switch_ids(cls, value: Any) -> tuple[str, ...]:
+        if value is None or value == "":
+            return ()
+        items = value.split(",") if isinstance(value, str) else list(value)
+        cleaned: list[str] = []
+        for item in items:
+            cand = str(item).strip()
+            if not cand:
+                continue
+            if "." not in cand or not cand.startswith("switch."):
+                raise ValueError(
+                    "allowed_switch_entity_ids entries must be valid 'switch.*' entity IDs."
+                )
+            cleaned.append(cand)
+        return tuple(dict.fromkeys(cleaned))
+
+
+class MatterSettings(BaseModel):
+    """Local Matter Server WebSocket integration settings (private LAN/loopback only)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: bool = Field(
+        default=False,
+        description="Enable live local Python Matter Server WebSocket bridge integration.",
+    )
+    server_url: str | None = Field(
+        default=None,
+        description="Loopback or private LAN Matter WebSocket URL (e.g. ws://127.0.0.1:5580/ws).",
     )
     verify_tls: bool = Field(default=True)
     request_timeout_sec: float = Field(default=5.0, ge=1.0, le=30.0)
@@ -759,6 +969,7 @@ class HomeguardSettings(BaseSettings):
     security: SecuritySettings = Field(default_factory=SecuritySettings)
     gmail: GmailSettings = Field(default_factory=GmailSettings)
     home_assistant: HomeAssistantSettings = Field(default_factory=HomeAssistantSettings)
+    matter: MatterSettings = Field(default_factory=MatterSettings)
     local_ai: LocalAiSettings = Field(default_factory=LocalAiSettings)
     gateway: IntegrationGatewaySettings = Field(default_factory=IntegrationGatewaySettings)
     nas: QnapNasSettings = Field(default_factory=QnapNasSettings)
@@ -789,8 +1000,68 @@ class HomeguardSettings(BaseSettings):
         return self.adapters.enable_dev_simulator is not False
 
 
+def _parse_dotenv_file(path: Path) -> dict[str, str]:
+    """Parse simple KEY=VALUE lines from a local dotenv file without executing shell code."""
+    entries: dict[str, str] = {}
+    if not path.is_file():
+        return entries
+    for raw_line in path.read_text(encoding="utf-8").splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        if line.startswith("export "):
+            line = line[len("export ") :].strip()
+        key, value = line.split("=", 1)
+        clean_key = key.strip()
+        if not clean_key:
+            continue
+        clean_val = value.strip()
+        if (
+            len(clean_val) >= 2
+            and clean_val[0] == clean_val[-1]
+            and clean_val[0] in {'"', "'"}
+        ):
+            clean_val = clean_val[1:-1]
+        entries[clean_key] = clean_val
+    return entries
+
+
+def _load_dotenv_defaults() -> None:
+    """Populate unset HOMEGUARD_* vars from local `.env` (never overriding explicit OS env).
+
+    Skipped when running under TEST mode so unit/integration tests remain isolated from
+    developer local credentials.
+    """
+    active_env = (
+        os.environ.get("HOMEGUARD_APP__ENVIRONMENT")
+        or os.environ.get("HOMEGUARD_ENV")
+        or ""
+    ).strip().lower()
+    if active_env == EnvironmentMode.TEST.value:
+        return
+
+    explicit_env_file = os.environ.get("HOMEGUARD_ENV_FILE", "").strip()
+    if explicit_env_file:
+        candidates = [Path(explicit_env_file).expanduser()]
+    else:
+        repo_root = Path(__file__).resolve().parents[3]
+        candidates = [Path.cwd() / ".env", repo_root / ".env"]
+
+    seen: set[Path] = set()
+    for candidate in candidates:
+        resolved = candidate.resolve()
+        if resolved in seen or not resolved.is_file():
+            continue
+        seen.add(resolved)
+        for key, value in _parse_dotenv_file(resolved).items():
+            # Only populate HOMEGUARD_* keys and never override explicit shell/env values.
+            if key.startswith("HOMEGUARD_") and key not in os.environ and value != "":
+                os.environ[key] = value
+
+
 def load_settings(config_path: Path | str | None = None) -> HomeguardSettings:
-    """Load settings from optional YAML file plus HOMEGUARD_* env overrides."""
+    """Load settings from optional YAML file, local `.env` defaults, plus OS env overrides."""
+    _load_dotenv_defaults()
     resolved_path: Path | None = None
     if config_path is not None:
         resolved_path = Path(config_path)

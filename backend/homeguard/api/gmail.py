@@ -1,18 +1,23 @@
-"""Authenticated parent Gmail integration & Weekly Routine Intelligence routes."""
+"""Authenticated parent Gmail integration, exact OAuth/sync/notification & Weekly Plan routes."""
 
 from __future__ import annotations
 
 import asyncio
+from dataclasses import asdict
 from typing import Any, Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
+from fastapi.responses import JSONResponse, RedirectResponse, Response
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from homeguard.config.settings import HomeguardSettings
 from homeguard.domain.enums import Role, VerificationStatus
 from homeguard.gmail import (
     GMAIL_READONLY_SCOPE,
+    GMAIL_REQUIRED_SCOPES,
+    GMAIL_SEND_SCOPE,
     GmailAuthError,
+    GmailNotificationService,
     GmailOAuthClient,
     GmailOAuthNotConfiguredError,
     GmailRepository,
@@ -23,11 +28,16 @@ from homeguard.gmail import (
     build_weekly_plan,
 )
 from homeguard.persistence.errors import PersistenceError
-from homeguard.security.dependencies import require_authenticated_session, require_permission
+from homeguard.security.dependencies import (
+    require_authenticated_session,
+    require_csrf,
+    require_permission,
+)
 from homeguard.security.rbac import PermissionDomain
 from homeguard.security.sessions import AuthSession
 
 router = APIRouter(prefix="/api/v1/gmail", tags=["gmail"])
+integrations_router = APIRouter(prefix="/api/integrations/gmail", tags=["gmail-integrations"])
 
 _PERM_ACCOUNT_WRITE = require_permission(PermissionDomain.ACCOUNT_AND_SECURITY, mutate=True)
 _PERM_ROUTINE_MODIFY = require_permission(PermissionDomain.ROUTINE_MODIFY, mutate=True)
@@ -76,6 +86,16 @@ def _get_gmail_sync(request: Request) -> GmailSyncService:
     return svc
 
 
+def _get_gmail_notifier(request: Request) -> GmailNotificationService:
+    notifier = getattr(request.app.state, "gmail_notification_service", None)
+    if not isinstance(notifier, GmailNotificationService):
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="GmailNotificationService not initialized.",
+        )
+    return notifier
+
+
 def _serialize_task(task: ProposedWeeklyTaskRecord) -> dict[str, Any]:
     return {
         "id": task.id,
@@ -100,6 +120,13 @@ def _serialize_task(task: ProposedWeeklyTaskRecord) -> dict[str, Any]:
     }
 
 
+def _wants_json_response(request: Request, format_param: str | None = None) -> bool:
+    if (format_param or "").strip().lower() == "json":
+        return True
+    accept = request.headers.get("accept", "").lower()
+    return "application/json" in accept and "text/html" not in accept
+
+
 class OAuthCallbackRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -111,6 +138,25 @@ class DisconnectRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     delete_local_data: bool = True
+
+
+class TrustedSenderRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    email_address: str = Field(min_length=5, max_length=254)
+    label: str = Field(default="", max_length=80)
+    can_send_incoming: bool = True
+    can_receive_notifications: bool = True
+
+
+class SendNotificationRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    recipient_email: str = Field(min_length=5, max_length=254)
+    notification_type: str = Field(default="PARENT_ALERT", min_length=2, max_length=64)
+    subject: str = Field(min_length=2, max_length=160)
+    body_text: str = Field(min_length=2, max_length=2000)
+    dedup_key: str | None = Field(default=None, max_length=180)
 
 
 class EditProposedTaskRequest(BaseModel):
@@ -150,25 +196,31 @@ class ApproveProposedTaskRequest(BaseModel):
     verification_mode: Literal["CHILD_REPORTED", "PARENT_VERIFIED"] = "CHILD_REPORTED"
 
 
-@router.get("/status")
-async def get_gmail_status(
-    request: Request,
-    session: AuthSession = Depends(_require_admin),  # noqa: B008
-) -> dict[str, Any]:
-    """Return read-only Gmail OAuth connection status & non-secret setup boundaries."""
+async def _build_status_payload(request: Request, session: AuthSession) -> dict[str, Any]:
     repo = _get_gmail_repo(request)
     settings: HomeguardSettings = request.app.state.settings
     try:
-        view = await asyncio.to_thread(repo.get_connection_view, session.account_id)
+        view, senders = await asyncio.to_thread(
+            lambda: (
+                repo.get_connection_view(session.account_id),
+                repo.list_trusted_senders(session.account_id),
+            )
+        )
     except PersistenceError as exc:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail=f"Storage unavailable: {exc.error_code}",
         ) from exc
 
+    authorized_recipients = repo.get_authorized_recipients(
+        session.account_id,
+        config_recipients=settings.gmail.authorized_recipients,
+    )
     return {
         "oauth_configured": settings.gmail.oauth_configured,
-        "required_scope": GMAIL_READONLY_SCOPE,
+        "dedicated_account_email": settings.gmail.dedicated_account_email,
+        "required_scope": GMAIL_REQUIRED_SCOPES,
+        "required_scopes": [GMAIL_READONLY_SCOPE, GMAIL_SEND_SCOPE],
         "redirect_uri": settings.gmail.redirect_uri,
         "setup_requirements": [
             "HOMEGUARD_GMAIL__CLIENT_ID",
@@ -176,21 +228,31 @@ async def get_gmail_status(
             "HOMEGUARD_GMAIL__REDIRECT_URI",
         ],
         "status": view.status,
+        "account_email": view.account_email,
         "granted_scope": view.granted_scope,
         "token_expires_at_utc": view.token_expires_at_utc,
         "account_hint": view.account_hint,
+        "last_history_id": view.last_history_id,
+        "connected_at": view.connected_at,
         "last_sync_at_utc": view.last_sync_at_utc,
         "last_sync_status": view.last_sync_status,
         "last_error_code": view.last_error_code,
+        "authorize_trusted_content_retrieval": settings.gmail.authorize_trusted_content_retrieval,
+        "content_retrieval_note": (
+            "Trusted-sender in-memory body extraction authorized "
+            "(uses existing gmail.readonly scope)"
+            if settings.gmail.authorize_trusted_content_retrieval
+            else (
+                "Metadata-only by default; parent may authorize trusted-sender in-memory "
+                "content extraction without OAuth scope changes."
+            )
+        ),
+        "trusted_senders": [asdict(s) for s in senders],
+        "authorized_recipients": authorized_recipients,
     }
 
 
-@router.post("/oauth/start")
-async def start_gmail_oauth(
-    request: Request,
-    session: AuthSession = Depends(_PERM_ACCOUNT_WRITE),  # noqa: B008
-) -> dict[str, Any]:
-    """Generate a Google OAuth 2.0 PKCE authorization URL scoped strictly to gmail.readonly."""
+async def _handle_oauth_start(request: Request, session: AuthSession) -> dict[str, Any]:
     oauth = _get_gmail_oauth(request)
     try:
         return oauth.build_authorization_url(account_id=session.account_id)
@@ -201,20 +263,20 @@ async def start_gmail_oauth(
         ) from exc
 
 
-@router.post("/oauth/callback")
-async def complete_gmail_oauth_callback(
-    payload: OAuthCallbackRequest,
+async def _handle_oauth_callback_exchange(
+    *,
+    code: str,
+    state: str,
     request: Request,
-    session: AuthSession = Depends(_PERM_ACCOUNT_WRITE),  # noqa: B008
+    session: AuthSession,
 ) -> dict[str, Any]:
-    """Exchange Google authorization code and persist encrypted OAuth tokens locally."""
     oauth = _get_gmail_oauth(request)
     try:
         view = await asyncio.to_thread(
             oauth.exchange_authorization_code,
             account_id=session.account_id,
-            code=payload.code,
-            state=payload.state,
+            code=code,
+            state=state,
             actor_role=session.role,
             source_ip=_client_ip(request),
         )
@@ -224,8 +286,13 @@ async def complete_gmail_oauth_callback(
             detail={"error_code": exc.error_code, "message": str(exc)},
         ) from exc
     except GmailAuthError as exc:
+        code_status = (
+            status.HTTP_403_FORBIDDEN
+            if exc.error_code == "GMAIL_ACCOUNT_MISMATCH"
+            else status.HTTP_400_BAD_REQUEST
+        )
         raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
+            status_code=code_status,
             detail={"error_code": exc.error_code, "message": str(exc)},
         ) from exc
     except PersistenceError as exc:
@@ -236,9 +303,342 @@ async def complete_gmail_oauth_callback(
 
     return {
         "status": view.status,
+        "account_email": view.account_email,
         "granted_scope": view.granted_scope,
         "token_expires_at_utc": view.token_expires_at_utc,
+        "last_history_id": view.last_history_id,
     }
+
+
+async def _handle_sync_now(
+    request: Request,
+    session: AuthSession,
+    *,
+    retrieve_trusted_content: bool | None = None,
+) -> dict[str, Any]:
+    sync_svc = _get_gmail_sync(request)
+    try:
+        return await asyncio.to_thread(
+            sync_svc.sync_recent_messages,
+            account_id=session.account_id,
+            actor_role=session.role,
+            source_ip=_client_ip(request),
+            retrieve_trusted_content=retrieve_trusted_content,
+        )
+    except GmailOAuthNotConfiguredError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_428_PRECONDITION_REQUIRED,
+            detail={"error_code": exc.error_code, "message": str(exc)},
+        ) from exc
+    except GmailAuthError as exc:
+        status_code = (
+            status.HTTP_401_UNAUTHORIZED
+            if exc.error_code
+            in {"GMAIL_TOKEN_REVOKED", "GMAIL_TOKEN_EXPIRED", "GMAIL_NOT_CONNECTED"}
+            else status.HTTP_403_FORBIDDEN
+            if exc.error_code == "GMAIL_ACCOUNT_MISMATCH"
+            else status.HTTP_502_BAD_GATEWAY
+        )
+        raise HTTPException(
+            status_code=status_code,
+            detail={"error_code": exc.error_code, "message": str(exc)},
+        ) from exc
+    except PersistenceError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=f"Storage error: {exc.error_code}",
+        ) from exc
+
+
+async def _handle_events_overview(request: Request, session: AuthSession) -> dict[str, Any]:
+    repo = _get_gmail_repo(request)
+    settings: HomeguardSettings = request.app.state.settings
+    try:
+        conn_view, msgs, notifs, senders = await asyncio.to_thread(
+            lambda: (
+                repo.get_connection_view(session.account_id),
+                repo.list_processed_messages(session.account_id, limit=50),
+                repo.list_notification_logs(session.account_id, limit=50),
+                repo.list_trusted_senders(session.account_id),
+            )
+        )
+    except PersistenceError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=f"Storage unavailable: {exc.error_code}",
+        ) from exc
+
+    return {
+        "connection": asdict(conn_view),
+        "processed_messages": [asdict(m) for m in msgs],
+        "notification_logs": [asdict(n) for n in notifs],
+        "trusted_senders": [asdict(s) for s in senders],
+        "authorized_recipients": repo.get_authorized_recipients(
+            session.account_id,
+            config_recipients=settings.gmail.authorized_recipients,
+        ),
+    }
+
+
+# ---------------------------------------------------------------------------
+# Exact Integration Routes (/api/integrations/gmail/*)
+# ---------------------------------------------------------------------------
+
+
+@integrations_router.get("/auth")
+async def get_gmail_auth_url(
+    request: Request,
+    session: AuthSession = Depends(_require_admin),  # noqa: B008
+    redirect: bool = Query(default=False),
+) -> Response:
+    """Generate Google OAuth 2.0 PKCE URL for guardhome76@gmail.com (JSON or 302 redirect)."""
+    res = await _handle_oauth_start(request, session)
+    if redirect:
+        return RedirectResponse(
+            url=str(res["authorization_url"]),
+            status_code=status.HTTP_302_FOUND,
+        )
+    return JSONResponse(content=res, status_code=status.HTTP_200_OK)
+
+
+@integrations_router.get("/callback")
+async def handle_gmail_oauth_callback_get(
+    request: Request,
+    session: AuthSession = Depends(_require_admin),  # noqa: B008
+    code: str | None = Query(default=None),
+    state: str | None = Query(default=None),
+    error: str | None = Query(default=None),
+    format: str | None = Query(default=None),
+) -> Response:
+    """Handle Google OAuth GET redirect callback, verify account & store encrypted tokens."""
+    wants_json = _wants_json_response(request, format)
+    if error:
+        if wants_json:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail={"error_code": "OAUTH_ACCESS_DENIED", "message": error},
+            )
+        return RedirectResponse(
+            url="/#/settings?gmail=error&error_code=OAUTH_ACCESS_DENIED",
+            status_code=status.HTTP_302_FOUND,
+        )
+    if not code or not state:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail={
+                "error_code": "GMAIL_CALLBACK_PARAMS_MISSING",
+                "message": "Missing code/state.",
+            },
+        )
+    try:
+        result = await _handle_oauth_callback_exchange(
+            code=code,
+            state=state,
+            request=request,
+            session=session,
+        )
+    except HTTPException as exc:
+        if wants_json:
+            raise
+        err_code = "GMAIL_CALLBACK_FAILED"
+        exc_detail: Any = exc.detail
+        if isinstance(exc_detail, dict) and exc_detail.get("error_code"):
+            err_code = str(exc_detail["error_code"])
+        return RedirectResponse(
+            url=f"/#/settings?gmail=error&error_code={err_code}",
+            status_code=status.HTTP_302_FOUND,
+        )
+
+    if wants_json:
+        return JSONResponse(content=result, status_code=status.HTTP_200_OK)
+    return RedirectResponse(
+        url="/#/settings?gmail=connected",
+        status_code=status.HTTP_302_FOUND,
+    )
+
+
+@integrations_router.post("/callback")
+async def handle_gmail_oauth_callback_post(
+    payload: OAuthCallbackRequest,
+    request: Request,
+    session: AuthSession = Depends(_PERM_ACCOUNT_WRITE),  # noqa: B008
+) -> dict[str, Any]:
+    return await _handle_oauth_callback_exchange(
+        code=payload.code,
+        state=payload.state,
+        request=request,
+        session=session,
+    )
+
+
+@integrations_router.get("/status")
+async def get_integration_gmail_status(
+    request: Request,
+    session: AuthSession = Depends(_require_admin),  # noqa: B008
+) -> dict[str, Any]:
+    return await _build_status_payload(request, session)
+
+
+@integrations_router.post("/disconnect")
+async def disconnect_integration_gmail(
+    payload: DisconnectRequest,
+    request: Request,
+    session: AuthSession = Depends(_PERM_ACCOUNT_WRITE),  # noqa: B008
+) -> dict[str, Any]:
+    oauth = _get_gmail_oauth(request)
+    view, deleted_tasks = await asyncio.to_thread(
+        oauth.disconnect,
+        account_id=session.account_id,
+        delete_local_data=payload.delete_local_data,
+        actor_role=session.role,
+        source_ip=_client_ip(request),
+    )
+    return {"status": view.status, "deleted_tasks": deleted_tasks}
+
+
+@integrations_router.post("/sync")
+async def sync_integration_gmail(
+    request: Request,
+    retrieve_trusted_content: bool | None = Query(default=None),
+    session: AuthSession = Depends(_PERM_ROUTINE_MODIFY),  # noqa: B008
+) -> dict[str, Any]:
+    return await _handle_sync_now(
+        request,
+        session,
+        retrieve_trusted_content=retrieve_trusted_content,
+    )
+
+
+@integrations_router.get("/events")
+async def get_integration_gmail_events(
+    request: Request,
+    session: AuthSession = Depends(_require_admin),  # noqa: B008
+) -> dict[str, Any]:
+    return await _handle_events_overview(request, session)
+
+
+@integrations_router.post("/trusted-senders")
+async def add_integration_trusted_sender(
+    payload: TrustedSenderRequest,
+    request: Request,
+    session: AuthSession = Depends(_PERM_ACCOUNT_WRITE),  # noqa: B008
+) -> dict[str, Any]:
+    repo = _get_gmail_repo(request)
+    try:
+        rec = await asyncio.to_thread(
+            repo.upsert_trusted_sender,
+            account_id=session.account_id,
+            email_address=payload.email_address,
+            label=payload.label,
+            can_send_incoming=payload.can_send_incoming,
+            can_receive_notifications=payload.can_receive_notifications,
+            actor_role=session.role,
+            source_ip=_client_ip(request),
+        )
+    except PersistenceError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=str(exc),
+        ) from exc
+    return {
+        "trusted_sender": asdict(rec),
+        "events": await _handle_events_overview(request, session),
+    }
+
+
+@integrations_router.delete("/trusted-senders/{email_address}")
+async def remove_integration_trusted_sender(
+    email_address: str,
+    request: Request,
+    session: AuthSession = Depends(_PERM_ACCOUNT_WRITE),  # noqa: B008
+) -> dict[str, Any]:
+    repo = _get_gmail_repo(request)
+    removed = await asyncio.to_thread(
+        repo.delete_trusted_sender,
+        account_id=session.account_id,
+        email_address=email_address,
+        actor_role=session.role,
+        source_ip=_client_ip(request),
+    )
+    return {"removed": removed, "events": await _handle_events_overview(request, session)}
+
+
+@integrations_router.post("/notifications/send")
+async def send_integration_notification(
+    payload: SendNotificationRequest,
+    request: Request,
+    session: AuthSession = Depends(_PERM_ACCOUNT_WRITE),  # noqa: B008
+) -> dict[str, Any]:
+    notifier = _get_gmail_notifier(request)
+    try:
+        rec = await asyncio.to_thread(
+            notifier.send_parent_notification,
+            account_id=session.account_id,
+            recipient_email=payload.recipient_email,
+            notification_type=payload.notification_type,
+            subject=payload.subject,
+            body_text=payload.body_text,
+            dedup_key=payload.dedup_key,
+            actor_role=session.role,
+            source_ip=_client_ip(request),
+        )
+    except GmailOAuthNotConfiguredError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_428_PRECONDITION_REQUIRED,
+            detail={"error_code": exc.error_code, "message": str(exc)},
+        ) from exc
+    except GmailAuthError as exc:
+        code = (
+            status.HTTP_403_FORBIDDEN
+            if exc.error_code == "GMAIL_RECIPIENT_UNAUTHORIZED"
+            else status.HTTP_401_UNAUTHORIZED
+            if exc.error_code
+            in {"GMAIL_TOKEN_REVOKED", "GMAIL_TOKEN_EXPIRED", "GMAIL_NOT_CONNECTED"}
+            else status.HTTP_502_BAD_GATEWAY
+        )
+        raise HTTPException(
+            status_code=code,
+            detail={"error_code": exc.error_code, "message": str(exc)},
+        ) from exc
+    return {"notification": asdict(rec), "events": await _handle_events_overview(request, session)}
+
+
+# ---------------------------------------------------------------------------
+# Existing /api/v1/gmail/* Dashboard Routes (Unified with Exact Flows)
+# ---------------------------------------------------------------------------
+
+
+@router.get("/status")
+async def get_gmail_status(
+    request: Request,
+    session: AuthSession = Depends(_require_admin),  # noqa: B008
+) -> dict[str, Any]:
+    """Return Gmail OAuth connection status, verified email, scopes & trusted senders."""
+    return await _build_status_payload(request, session)
+
+
+@router.post("/oauth/start")
+async def start_gmail_oauth(
+    request: Request,
+    session: AuthSession = Depends(_PERM_ACCOUNT_WRITE),  # noqa: B008
+) -> dict[str, Any]:
+    """Generate a Google OAuth 2.0 PKCE authorization URL for guardhome76@gmail.com."""
+    return await _handle_oauth_start(request, session)
+
+
+@router.post("/oauth/callback")
+async def complete_gmail_oauth_callback(
+    payload: OAuthCallbackRequest,
+    request: Request,
+    session: AuthSession = Depends(_PERM_ACCOUNT_WRITE),  # noqa: B008
+) -> dict[str, Any]:
+    """Exchange Google authorization code, verify profile email, & store encrypted tokens."""
+    return await _handle_oauth_callback_exchange(
+        code=payload.code,
+        state=payload.state,
+        request=request,
+        session=session,
+    )
 
 
 @router.post("/disconnect")
@@ -271,38 +671,51 @@ async def disconnect_gmail(
 @router.post("/sync")
 async def sync_gmail_messages(
     request: Request,
+    retrieve_trusted_content: bool | None = Query(default=None),
     session: AuthSession = Depends(_PERM_ROUTINE_MODIFY),  # noqa: B008
 ) -> dict[str, Any]:
-    """Fetch recent Gmail messages read-only, classify locally, and store PROPOSED tasks."""
-    sync_svc = _get_gmail_sync(request)
-    try:
-        return await asyncio.to_thread(
-            sync_svc.sync_recent_messages,
-            account_id=session.account_id,
-            actor_role=session.role,
-            source_ip=_client_ip(request),
-        )
-    except GmailOAuthNotConfiguredError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_428_PRECONDITION_REQUIRED,
-            detail={"error_code": exc.error_code, "message": str(exc)},
-        ) from exc
-    except GmailAuthError as exc:
-        status_code = (
-            status.HTTP_401_UNAUTHORIZED
-            if exc.error_code
-            in {"GMAIL_TOKEN_REVOKED", "GMAIL_TOKEN_EXPIRED", "GMAIL_NOT_CONNECTED"}
-            else status.HTTP_502_BAD_GATEWAY
-        )
-        raise HTTPException(
-            status_code=status_code,
-            detail={"error_code": exc.error_code, "message": str(exc)},
-        ) from exc
-    except PersistenceError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail=f"Storage error: {exc.error_code}",
-        ) from exc
+    """Run incremental Gmail history sync, validate senders, & ingest GMAIL_INCOMING_EMAIL."""
+    return await _handle_sync_now(
+        request,
+        session,
+        retrieve_trusted_content=retrieve_trusted_content,
+    )
+
+
+@router.get("/events")
+async def list_gmail_events(
+    request: Request,
+    session: AuthSession = Depends(_require_admin),  # noqa: B008
+) -> dict[str, Any]:
+    return await _handle_events_overview(request, session)
+
+
+@router.post("/trusted-senders")
+async def upsert_gmail_trusted_sender_v1(
+    payload: TrustedSenderRequest,
+    request: Request,
+    session: AuthSession = Depends(_PERM_ACCOUNT_WRITE),  # noqa: B008
+) -> dict[str, Any]:
+    return await add_integration_trusted_sender(payload, request, session)
+
+
+@router.delete("/trusted-senders/{email_address}")
+async def delete_gmail_trusted_sender_v1(
+    email_address: str,
+    request: Request,
+    session: AuthSession = Depends(_PERM_ACCOUNT_WRITE),  # noqa: B008
+) -> dict[str, Any]:
+    return await remove_integration_trusted_sender(email_address, request, session)
+
+
+@router.post("/notifications/send")
+async def send_gmail_notification_v1(
+    payload: SendNotificationRequest,
+    request: Request,
+    session: AuthSession = Depends(_PERM_ACCOUNT_WRITE),  # noqa: B008
+    _csrf: AuthSession = Depends(require_csrf),  # noqa: B008
+) -> dict[str, Any]:
+    return await send_integration_notification(payload, request, session)
 
 
 @router.get("/weekly-plan")

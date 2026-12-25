@@ -8,13 +8,17 @@ import { WeeklyIntelligenceSection } from "./WeeklyIntelligenceSection.tsx";
 import type {
   ActiveParentSnapshot,
   ChoreRecurrencePattern,
+  ContextEvaluationSummaryView,
+  GmailEventsOverviewResponse,
   GmailStatusResponse,
   HouseholdChore,
   RecurrencePattern,
   Role,
   RoutineDefinition,
   RoutineStepSpec,
+  StepConditionType,
   TaskWeekday,
+  UpsertStepRulePayload,
   VerificationStatus,
   WeeklyPlanResponse,
 } from "./types.ts";
@@ -23,6 +27,7 @@ export interface RoutineViewProps {
   role: Role;
   snapshot: ActiveParentSnapshot | null;
   routines: RoutineDefinition[];
+  intelligenceContext?: ContextEvaluationSummaryView | null;
   busy: boolean;
   stale?: boolean;
   onPauseSession: (sessionId: string) => void;
@@ -47,7 +52,21 @@ export interface RoutineViewProps {
   onReorderSteps?: (routineId: string, stepIds: string[]) => void;
   stepUpValid?: boolean;
   gmailStatus?: GmailStatusResponse | null;
+  gmailEvents?: GmailEventsOverviewResponse | null;
   weeklyPlan?: WeeklyPlanResponse | null;
+  onAddTrustedSender?: (payload: {
+    email_address: string;
+    label?: string;
+    can_send_incoming?: boolean;
+    can_receive_notifications?: boolean;
+  }) => Promise<boolean> | void;
+  onRemoveTrustedSender?: (emailAddress: string) => Promise<boolean> | void;
+  onSendGmailNotification?: (payload: {
+    recipient_email: string;
+    notification_type?: string;
+    subject: string;
+    body_text: string;
+  }) => Promise<boolean> | void;
   onStartGmailOAuth?: () => Promise<{ authorization_url: string; state: string } | void> | void;
   onCompleteGmailOAuth?: (code: string, state: string) => Promise<boolean> | void;
   onDisconnectGmail?: () => void;
@@ -78,6 +97,7 @@ export interface RoutineViewProps {
     weekday?: string;
   }) => Promise<boolean> | void;
   onCompleteChore?: (choreId: string) => void;
+  onSaveStepRule?: (stepId: string, payload: UpsertStepRulePayload) => Promise<boolean> | void;
 }
 
 function nextDefaultStepMeta(steps: RoutineStepSpec[]): { id: string; order: string } {
@@ -97,6 +117,7 @@ export function RoutineView({
   role,
   snapshot,
   routines,
+  intelligenceContext = null,
   busy,
   stale = false,
   onPauseSession,
@@ -107,7 +128,11 @@ export function RoutineView({
   onReorderSteps,
   stepUpValid = false,
   gmailStatus = null,
+  gmailEvents = null,
   weeklyPlan = null,
+  onAddTrustedSender,
+  onRemoveTrustedSender,
+  onSendGmailNotification,
   onStartGmailOAuth,
   onCompleteGmailOAuth,
   onDisconnectGmail,
@@ -118,6 +143,7 @@ export function RoutineView({
   chores = [],
   onCreateChore,
   onCompleteChore,
+  onSaveStepRule,
 }: RoutineViewProps) {
   const [selectedRoutineId, setSelectedRoutineId] = useState<string | null>(null);
   const routine =
@@ -148,6 +174,11 @@ export function RoutineView({
   const [choreTitle, setChoreTitle] = useState("");
   const [choreAssignee, setChoreAssignee] = useState("");
   const [choreRecurrence, setChoreRecurrence] = useState<ChoreRecurrencePattern>("ONCE");
+  const [ruleStepId, setRuleStepId] = useState<string | null>(null);
+  const [ruleDependsOn, setRuleDependsOn] = useState<string>("");
+  const [ruleRequiresParent, setRuleRequiresParent] = useState(false);
+  const [ruleOverdueSec, setRuleOverdueSec] = useState("900");
+  const [ruleConditionType, setRuleConditionType] = useState<StepConditionType>("ALWAYS");
 
   const stepsKey = stepsList.map((s) => `${s.id}:${s.step_order}`).join(",");
   useEffect(() => {
@@ -167,6 +198,9 @@ export function RoutineView({
 
   const liveStepMap = new Map(
     (snapshot?.steps ?? []).map((st) => [st.step_id, st]),
+  );
+  const depStepMap = new Map(
+    (intelligenceContext?.step_statuses ?? []).map((st) => [st.step_id, st]),
   );
 
   const loadForEdit = (step: RoutineStepSpec) => {
@@ -291,6 +325,7 @@ export function RoutineView({
           ) : (
             stepsList.map((step, index) => {
               const live = liveStepMap.get(step.id);
+              const dep = depStepMap.get(step.id);
               const provenance = describeVerificationProvenance({
                 verification_mode: step.verification_mode,
                 verification_status: live?.verification_status ?? null,
@@ -312,7 +347,15 @@ export function RoutineView({
                     <span className="hg-task-title">
                       {step.step_order}. {step.title}
                     </span>
-                    <span className={badgeClass}>{provenance.label}</span>
+                    <div style={{ display: "flex", gap: "0.35rem", flexWrap: "wrap" }}>
+                      {dep?.blocked ? (
+                        <span className="hg-badge hg-badge-warn">Blocked</span>
+                      ) : null}
+                      {dep?.overdue ? (
+                        <span className="hg-badge hg-badge-critical">Overdue</span>
+                      ) : null}
+                      <span className={badgeClass}>{provenance.label}</span>
+                    </div>
                   </div>
                   <p className="hg-muted">{step.prompt_template}</p>
                   <div className="hg-small">
@@ -321,6 +364,19 @@ export function RoutineView({
                     {provenance.description}
                     {live?.completed_at_utc ? ` · Recorded ${formatLocalTime(live.completed_at_utc)}` : ""}
                   </div>
+                  {dep ? (
+                    <div className="hg-small" style={{ marginTop: "0.2rem" }}>
+                      Reminders: {dep.reminder_attempts}/{dep.max_reminders} · Overdue window{" "}
+                      {dep.overdue_seconds}s
+                      {dep.depends_on_step_id
+                        ? ` · Prerequisite: ${stepsList.find((s) => s.id === dep.depends_on_step_id)?.title ?? dep.depends_on_step_id}`
+                        : ""}
+                      {dep.requires_parent_confirmation ? " · Requires parent confirmation" : ""}
+                      {dep.blocked && dep.blocked_reason ? (
+                        <span style={{ color: "var(--hg-amber)" }}> · {dep.blocked_reason}</span>
+                      ) : null}
+                    </div>
+                  ) : null}
                   {step.verification_mode === "SENSOR_VERIFIED" && step.sensor_id ? (
                     <div className="hg-small">
                       Mapped sensor: <code>{step.sensor_id}</code> ({step.expected_sensor_event} →{" "}
@@ -379,6 +435,28 @@ export function RoutineView({
                             </button>
                           </>
                         ) : null}
+                        {isAdmin && onSaveStepRule ? (
+                          <button
+                            type="button"
+                            className="hg-btn hg-btn-ghost"
+                            disabled={busy}
+                            onClick={() => {
+                              setRuleStepId(ruleStepId === step.id ? null : step.id);
+                              setRuleDependsOn(dep?.depends_on_step_id ?? "");
+                              setRuleRequiresParent(Boolean(dep?.requires_parent_confirmation));
+                              setRuleOverdueSec(String(dep?.overdue_seconds ?? 900));
+                              setRuleConditionType(
+                                dep?.depends_on_step_id
+                                  ? "PREREQUISITE_COMPLETED"
+                                  : dep?.requires_parent_confirmation
+                                    ? "PARENT_CONFIRMED"
+                                    : "ALWAYS",
+                              );
+                            }}
+                          >
+                            {ruleStepId === step.id ? "Close rule" : "Configure rule"}
+                          </button>
+                        ) : null}
                         {onDeleteStep && stepsList.length > 1 ? (
                           <button
                             type="button"
@@ -392,6 +470,88 @@ export function RoutineView({
                       </>
                     ) : null}
                   </div>
+                  {isAdmin && onSaveStepRule && ruleStepId === step.id ? (
+                    <form
+                      className="hg-confirm-box"
+                      onSubmit={async (e) => {
+                        e.preventDefault();
+                        const ok = await onSaveStepRule(step.id, {
+                          depends_on_step_id: ruleDependsOn ? ruleDependsOn : null,
+                          requires_parent_confirmation: ruleRequiresParent,
+                          overdue_after_sec: Math.max(30, Number(ruleOverdueSec) || 900),
+                          condition_type: ruleConditionType,
+                          condition_value: {},
+                        });
+                        if (ok !== false) {
+                          setRuleStepId(null);
+                        }
+                      }}
+                    >
+                      <strong>Dependency &amp; Gate Rule — {step.title}</strong>
+                      <div className="hg-form-grid" style={{ marginTop: "0.5rem" }}>
+                        <label className="hg-field">
+                          <span className="hg-label">Prerequisite step</span>
+                          <select
+                            className="hg-input"
+                            value={ruleDependsOn}
+                            onChange={(e) => {
+                              setRuleDependsOn(e.target.value);
+                              if (e.target.value) {
+                                setRuleConditionType("PREREQUISITE_COMPLETED");
+                              }
+                            }}
+                          >
+                            <option value="">None</option>
+                            {stepsList
+                              .filter((other) => other.id !== step.id)
+                              .map((other) => (
+                                <option key={other.id} value={other.id}>
+                                  {other.step_order}. {other.title}
+                                </option>
+                              ))}
+                          </select>
+                        </label>
+                        <label className="hg-field">
+                          <span className="hg-label">Condition type</span>
+                          <select
+                            className="hg-input"
+                            value={ruleConditionType}
+                            onChange={(e) =>
+                              setRuleConditionType(e.target.value as StepConditionType)
+                            }
+                          >
+                            <option value="ALWAYS">ALWAYS</option>
+                            <option value="PARENT_CONFIRMED">PARENT_CONFIRMED</option>
+                            <option value="PREREQUISITE_COMPLETED">PREREQUISITE_COMPLETED</option>
+                          </select>
+                        </label>
+                        <label className="hg-field">
+                          <span className="hg-label">Overdue threshold (sec)</span>
+                          <input
+                            className="hg-input"
+                            type="number"
+                            min={30}
+                            max={14400}
+                            value={ruleOverdueSec}
+                            onChange={(e) => setRuleOverdueSec(e.target.value)}
+                          />
+                        </label>
+                      </div>
+                      <label style={{ display: "inline-flex", gap: "0.4rem", marginTop: "0.5rem" }}>
+                        <input
+                          type="checkbox"
+                          checked={ruleRequiresParent}
+                          onChange={(e) => setRuleRequiresParent(e.target.checked)}
+                        />
+                        <span className="hg-small">Require verified PARENT_CONFIRMED arrival</span>
+                      </label>
+                      <div className="hg-actions">
+                        <button type="submit" className="hg-btn hg-btn-primary" disabled={busy}>
+                          Save rule
+                        </button>
+                      </div>
+                    </form>
+                  ) : null}
                   {isAdmin && onDeleteStep && confirmDeleteId === step.id && routine ? (
                     <div className="hg-confirm-box" role="region" aria-label={`Confirm deleting ${step.title}`}>
                       <strong>Remove &ldquo;{step.title}&rdquo;?</strong>
@@ -701,6 +861,7 @@ export function RoutineView({
       {isAdmin && onSyncGmail && onApproveProposedTask && onRejectProposedTask ? (
         <WeeklyIntelligenceSection
           gmailStatus={gmailStatus}
+          gmailEvents={gmailEvents}
           weeklyPlan={weeklyPlan}
           routines={routines}
           stepUpValid={stepUpValid}
@@ -712,6 +873,9 @@ export function RoutineView({
           onEditTask={onEditProposedTask ?? (async () => false)}
           onApproveTask={onApproveProposedTask}
           onRejectTask={onRejectProposedTask}
+          onAddTrustedSender={onAddTrustedSender}
+          onRemoveTrustedSender={onRemoveTrustedSender}
+          onSendGmailNotification={onSendGmailNotification}
         />
       ) : null}
     </div>

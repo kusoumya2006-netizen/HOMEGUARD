@@ -9,7 +9,9 @@ from typing import Annotated, Any, Literal
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from homeguard.adapters.door.home_assistant_adapter import resolve_door_device_telemetry
 from homeguard.api.events import EventBus, get_event_bus
+from homeguard.api.intelligence import refresh_intelligence_context
 from homeguard.config.logging import log_diagnostic
 from homeguard.domain.enums import (
     ArrivalStatus,
@@ -28,6 +30,7 @@ from homeguard.persistence import (
     AuthRepository,
     BackupService,
     DoorEventRepository,
+    IntelligenceRepository,
     InvalidSessionTransitionError,
     PersistenceError,
     SessionRepository,
@@ -232,6 +235,7 @@ class ActiveSessionSnapshotResponse(BaseModel):
     mic_state: MicState
     door_adapter_health: str
     latest_door_event: dict[str, Any] | None
+    door_device: dict[str, Any] | None = None
     steps: list[ActiveStepView]
 
 
@@ -325,6 +329,8 @@ async def get_active_session_snapshot(
         else ("DEGRADED_RECOVERY_MODE" if status_view.degraded_mode else "NORMAL_OPERATION")
     )
 
+    door_device_tel = await resolve_door_device_telemetry(request.app.state)
+
     return ActiveSessionSnapshotResponse(
         session_id=session_id,
         fsm_state=safety_view.fsm_state if em_snap.active else status_view.fsm_state,
@@ -348,6 +354,7 @@ async def get_active_session_snapshot(
         mic_state=mic_state,
         door_adapter_health=door_health,
         latest_door_event=latest_door,
+        door_device=door_device_tel,
         steps=steps_view,
     )
 
@@ -372,6 +379,12 @@ async def confirm_arrival(
     except ParentAuthorizationError as exc:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
     except InvalidSessionTransitionError as exc:
+        await refresh_intelligence_context(
+            request,
+            trigger="late_confirmation_attempt",
+            late_confirmation_attempt=True,
+            record_decision_always=True,
+        )
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
     except DegradedRecoveryHaltedError as exc:
         raise HTTPException(
@@ -392,6 +405,11 @@ async def confirm_arrival(
             "fsm_state": updated.fsm_state.value,
             "identity_verified": True,
         },
+    )
+    await refresh_intelligence_context(
+        request,
+        trigger="parent_confirm_arrival",
+        record_decision_always=True,
     )
     return {
         "session_id": updated.id,
@@ -424,6 +442,22 @@ async def override_step(
         )
     repo = _get_session_repo(request)
     bus = get_event_bus(request)
+    if payload.verification_status == "PARENT_VERIFIED":
+        intel_repo = getattr(request.app.state, "intelligence_repository", None)
+        if isinstance(intel_repo, IntelligenceRepository):
+            allowed, block_reason = await asyncio.to_thread(
+                intel_repo.check_step_completion_allowed,
+                session_repo=repo,
+                session_id=session_id,
+                step_id=step_id,
+                emergency_active=safety.is_emergency_active,
+            )
+            if not allowed:
+                await refresh_intelligence_context(request, trigger="step_override_blocked")
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail=block_reason or "Routine step is currently blocked.",
+                )
     try:
         res = await asyncio.to_thread(
             repo.override_step_by_parent,
@@ -464,6 +498,11 @@ async def override_step(
             "fsm_state": res.session.fsm_state.value,
             "session_completed": res.session_completed,
         },
+    )
+    await refresh_intelligence_context(
+        request,
+        trigger="step_override",
+        record_decision_always=True,
     )
     return {
         "session_id": res.session.id,
@@ -526,6 +565,7 @@ async def pause_session(
             "fsm_state": updated.fsm_state.value,
         },
     )
+    await refresh_intelligence_context(request, trigger="session_paused")
     return {"session_id": updated.id, "fsm_state": updated.fsm_state.value}
 
 
@@ -580,6 +620,7 @@ async def resume_session(
             "fsm_state": updated.fsm_state.value,
         },
     )
+    await refresh_intelligence_context(request, trigger="session_resumed")
     return {"session_id": updated.id, "fsm_state": updated.fsm_state.value}
 
 
@@ -662,6 +703,11 @@ async def clear_emergency(
     bus.publish(
         "EmergencyTriggered",
         {"emergency_active": False, "alarm_silenced": False, "alert_id": None},
+    )
+    await refresh_intelligence_context(
+        request,
+        trigger="emergency_cleared",
+        record_decision_always=True,
     )
     return {
         "emergency_active": snap.active,

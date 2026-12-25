@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { formatLocalTime } from "./formatters.ts";
 import type {
+  GmailEventsOverviewResponse,
   GmailStatusResponse,
   ProposedWeeklyTask,
   RecurrencePattern,
@@ -29,6 +30,7 @@ function formatWeekdayLabel(day: TaskWeekday): string {
 
 export interface WeeklyIntelligenceSectionProps {
   gmailStatus: GmailStatusResponse | null;
+  gmailEvents?: GmailEventsOverviewResponse | null;
   weeklyPlan: WeeklyPlanResponse | null;
   routines: RoutineDefinition[];
   stepUpValid: boolean;
@@ -37,6 +39,19 @@ export interface WeeklyIntelligenceSectionProps {
   onCompleteGmailOAuth: (code: string, state: string) => Promise<boolean> | void;
   onDisconnectGmail: () => void;
   onSyncGmail: () => void;
+  onAddTrustedSender?: (payload: {
+    email_address: string;
+    label?: string;
+    can_send_incoming?: boolean;
+    can_receive_notifications?: boolean;
+  }) => Promise<boolean> | void;
+  onRemoveTrustedSender?: (emailAddress: string) => Promise<boolean> | void;
+  onSendGmailNotification?: (payload: {
+    recipient_email: string;
+    notification_type?: string;
+    subject: string;
+    body_text: string;
+  }) => Promise<boolean> | void;
   onEditTask: (
     taskId: string,
     payload: {
@@ -59,6 +74,7 @@ export interface WeeklyIntelligenceSectionProps {
 
 export function WeeklyIntelligenceSection({
   gmailStatus,
+  gmailEvents = null,
   weeklyPlan,
   routines,
   stepUpValid,
@@ -67,6 +83,9 @@ export function WeeklyIntelligenceSection({
   onCompleteGmailOAuth,
   onDisconnectGmail,
   onSyncGmail,
+  onAddTrustedSender,
+  onRemoveTrustedSender,
+  onSendGmailNotification,
   onEditTask,
   onApproveTask,
   onRejectTask,
@@ -87,6 +106,13 @@ export function WeeklyIntelligenceSection({
   const [oauthUrl, setOauthUrl] = useState<string | null>(null);
   const [manualCode, setManualCode] = useState("");
   const [manualState, setManualState] = useState("");
+  const [trustedEmail, setTrustedEmail] = useState("");
+  const [trustedLabel, setTrustedLabel] = useState("");
+  const [notifyRecipient, setNotifyRecipient] = useState("");
+  const [notifySubject, setNotifySubject] = useState("HOMEGUARD Parent Alert Check");
+  const [notifyBody, setNotifyBody] = useState(
+    "Verified parent notification pipeline active from HOMEGUARD.",
+  );
 
   const pendingApprovals = weeklyPlan?.pending_approvals ?? [];
   const conflicts = weeklyPlan?.conflicts ?? [];
@@ -111,11 +137,12 @@ export function WeeklyIntelligenceSection({
     <section className="hg-card" aria-label="Gmail Weekly Routine Intelligence">
       <div className="hg-card-header">
         <div>
-          <p className="hg-eyebrow">Weekly Routine Intelligence · Read-Only Gmail</p>
-          <h2 className="hg-card-title">Proposed school &amp; weekly tasks from parent email</h2>
+          <p className="hg-eyebrow">Gmail Integration &amp; Weekly Routine Intelligence</p>
+          <h2 className="hg-card-title">Verified Gmail ingestion &amp; parent notifications</h2>
           <p className="hg-small" style={{ marginTop: "0.25rem" }}>
-            Read-only local analysis (scope: <code>{gmailStatus?.required_scope ?? "gmail.readonly"}</code>).
-            Extracted items stay <strong>PROPOSED</strong> until approved by an Admin Parent.
+            Dedicated account: <code>{gmailStatus?.dedicated_account_email ?? "guardhome76@gmail.com"}</code>{" "}
+            · Minimum scopes: <code>{gmailStatus?.required_scope ?? "gmail.readonly gmail.send"}</code>.
+            Emails remain untrusted external input and never trigger physical devices or policies.
           </p>
         </div>
         <div className="hg-row-actions">
@@ -140,6 +167,12 @@ export function WeeklyIntelligenceSection({
       {/* Connection & Sync Controls */}
       <div className="hg-exp-detail-box" style={{ marginBottom: "1rem" }}>
         <dl className="hg-kv">
+          <dt>Verified account</dt>
+          <dd>
+            {gmailStatus?.account_email
+              ? `${gmailStatus.account_email}${gmailStatus.last_history_id ? ` (historyId ${gmailStatus.last_history_id})` : ""}`
+              : `Awaiting OAuth for ${gmailStatus?.dedicated_account_email ?? "guardhome76@gmail.com"}`}
+          </dd>
           <dt>OAuth configuration</dt>
           <dd>
             {oauthConfigured
@@ -153,7 +186,7 @@ export function WeeklyIntelligenceSection({
               : "Not yet synchronized"}
           </dd>
           <dt>Privacy rule</dt>
-          <dd>Local extraction only; raw email bodies never saved to SQLCipher or sent to cloud LLMs.</dd>
+          <dd>Metadata-only retrieval by default; trusted senders verified strictly by email address.</dd>
         </dl>
 
         {gmailStatus?.last_error_code ? (
@@ -176,7 +209,7 @@ export function WeeklyIntelligenceSection({
                 }
               }}
             >
-              Connect Gmail (Read-Only)
+              Connect Gmail
             </button>
           ) : (
             <>
@@ -208,11 +241,21 @@ export function WeeklyIntelligenceSection({
 
         {oauthUrl ? (
           <div className="hg-totp-setup-box" style={{ marginTop: "0.85rem" }}>
-            <strong>Complete Google OAuth 2.0 Read-Only Authorization</strong>
+            <strong>Complete Google OAuth 2.0 Authorization</strong>
             <p className="hg-small" style={{ marginTop: "0.25rem" }}>
-              Open the read-only Google consent link, then paste the returned authorization code below:
+              Authorize <code>{gmailStatus?.dedicated_account_email ?? "guardhome76@gmail.com"}</code> on Google&apos;s official consent screen:
             </p>
-            <p className="hg-small" style={{ wordBreak: "break-all" }}>
+            <div style={{ display: "flex", gap: "0.5rem", flexWrap: "wrap", marginTop: "0.35rem" }}>
+              <a
+                className="hg-btn hg-btn-primary hg-btn-sm"
+                href={oauthUrl}
+                target="_blank"
+                rel="noreferrer"
+              >
+                Open Google Consent Screen
+              </a>
+            </div>
+            <p className="hg-small" style={{ wordBreak: "break-all", marginTop: "0.35rem" }}>
               <a href={oauthUrl} target="_blank" rel="noreferrer">
                 {oauthUrl}
               </a>
@@ -251,6 +294,199 @@ export function WeeklyIntelligenceSection({
             </form>
           </div>
         ) : null}
+      </div>
+
+      {/* Trusted Senders & Notification Dispatch */}
+      <div className="hg-grid-2" style={{ marginBottom: "1rem" }}>
+        <div className="hg-exp-detail-box">
+          <strong>Approved Trusted Senders &amp; Recipients</strong>
+          <p className="hg-small" style={{ marginTop: "0.2rem" }}>
+            Only explicitly approved addresses produce verified <code>GMAIL_INCOMING_EMAIL</code> events
+            or receive parent alert notifications.
+          </p>
+          <ul className="hg-clean-list" style={{ marginTop: "0.5rem" }}>
+            {(gmailEvents?.trusted_senders ?? gmailStatus?.trusted_senders ?? []).map((ts) => (
+              <li key={ts.id} className="hg-small" style={{ display: "flex", justifyContent: "space-between", gap: "0.4rem" }}>
+                <span>
+                  <code>{ts.email_address}</code>
+                  {ts.label ? ` (${ts.label})` : ""}
+                </span>
+                {onRemoveTrustedSender && stepUpValid ? (
+                  <button
+                    type="button"
+                    className="hg-btn hg-btn-ghost hg-btn-sm"
+                    disabled={busy}
+                    onClick={() => void onRemoveTrustedSender(ts.email_address)}
+                  >
+                    Remove
+                  </button>
+                ) : null}
+              </li>
+            ))}
+          </ul>
+          {onAddTrustedSender ? (
+            <form
+              className="hg-form-grid"
+              style={{ marginTop: "0.6rem" }}
+              onSubmit={async (e) => {
+                e.preventDefault();
+                if (!trustedEmail.trim()) {
+                  return;
+                }
+                const ok = await onAddTrustedSender({
+                  email_address: trustedEmail.trim(),
+                  label: trustedLabel.trim(),
+                  can_send_incoming: true,
+                  can_receive_notifications: true,
+                });
+                if (ok !== false) {
+                  setTrustedEmail("");
+                  setTrustedLabel("");
+                }
+              }}
+            >
+              <input
+                className="hg-input"
+                type="email"
+                placeholder="parent@example.com"
+                value={trustedEmail}
+                disabled={busy || !stepUpValid}
+                onChange={(e) => setTrustedEmail(e.target.value)}
+                required
+              />
+              <input
+                className="hg-input"
+                type="text"
+                placeholder="Label (e.g. Mom)"
+                value={trustedLabel}
+                disabled={busy || !stepUpValid}
+                onChange={(e) => setTrustedLabel(e.target.value)}
+              />
+              <button
+                type="submit"
+                className="hg-btn hg-btn-sm"
+                disabled={busy || !stepUpValid}
+              >
+                Approve Address
+              </button>
+            </form>
+          ) : null}
+        </div>
+
+        <div className="hg-exp-detail-box">
+          <strong>Send Authorized Parent Notification</strong>
+          <p className="hg-small" style={{ marginTop: "0.2rem" }}>
+            Dispatches an RFC 2822 plain-text alert via{" "}
+            <code>{gmailStatus?.dedicated_account_email ?? "guardhome76@gmail.com"}</code> with
+            deduplication, rate limiting &amp; retry backoff.
+          </p>
+          {onSendGmailNotification ? (
+            <form
+              className="hg-stack"
+              style={{ marginTop: "0.55rem", gap: "0.45rem" }}
+              onSubmit={async (e) => {
+                e.preventDefault();
+                if (!notifyRecipient.trim() || !notifySubject.trim()) {
+                  return;
+                }
+                await onSendGmailNotification({
+                  recipient_email: notifyRecipient.trim(),
+                  notification_type: "PARENT_APPROVED_ALERT",
+                  subject: notifySubject.trim(),
+                  body_text: notifyBody.trim(),
+                });
+              }}
+            >
+              <input
+                className="hg-input"
+                type="email"
+                placeholder="Authorized parent recipient"
+                value={notifyRecipient}
+                disabled={busy || !isConnected || !stepUpValid}
+                onChange={(e) => setNotifyRecipient(e.target.value)}
+                required
+              />
+              <input
+                className="hg-input"
+                type="text"
+                placeholder="Subject"
+                value={notifySubject}
+                disabled={busy || !isConnected || !stepUpValid}
+                onChange={(e) => setNotifySubject(e.target.value)}
+                required
+              />
+              <input
+                className="hg-input"
+                type="text"
+                placeholder="Plain-text message"
+                value={notifyBody}
+                disabled={busy || !isConnected || !stepUpValid}
+                onChange={(e) => setNotifyBody(e.target.value)}
+                required
+              />
+              <button
+                type="submit"
+                className="hg-btn hg-btn-primary hg-btn-sm"
+                disabled={busy || !isConnected || !stepUpValid}
+              >
+                Send Parent Email Alert
+              </button>
+            </form>
+          ) : null}
+        </div>
+      </div>
+
+      {/* Incoming Email Events & Delivery Log */}
+      <div className="hg-grid-2" style={{ marginBottom: "1rem" }}>
+        <div className="hg-exp-detail-box">
+          <strong>GMAIL_INCOMING_EMAIL Events ({(gmailEvents?.processed_messages ?? []).length})</strong>
+          {(gmailEvents?.processed_messages ?? []).length === 0 ? (
+            <p className="hg-small" style={{ marginTop: "0.35rem" }}>
+              No incoming email events recorded yet.
+            </p>
+          ) : (
+            <ul className="hg-clean-list" style={{ marginTop: "0.45rem" }}>
+              {(gmailEvents?.processed_messages ?? []).slice(0, 10).map((ev) => (
+                <li key={ev.id} className="hg-small" style={{ marginBottom: "0.35rem" }}>
+                  <strong>{ev.subject}</strong> · <code>{ev.sender}</code>{" "}
+                  <span className={`hg-badge ${ev.sender_verified ? "hg-badge-ok" : "hg-badge-warn"}`}>
+                    {ev.sender_verified ? "Verified Sender" : ev.processing_status}
+                  </span>{" "}
+                  <span className="hg-badge">{ev.urgency_level}</span>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+
+        <div className="hg-exp-detail-box">
+          <strong>Notification Delivery Log ({(gmailEvents?.notification_logs ?? []).length})</strong>
+          {(gmailEvents?.notification_logs ?? []).length === 0 ? (
+            <p className="hg-small" style={{ marginTop: "0.35rem" }}>
+              No outbound parent notifications sent yet.
+            </p>
+          ) : (
+            <ul className="hg-clean-list" style={{ marginTop: "0.45rem" }}>
+              {(gmailEvents?.notification_logs ?? []).slice(0, 10).map((n) => (
+                <li key={n.id} className="hg-small" style={{ marginBottom: "0.35rem" }}>
+                  <strong>{n.subject}</strong> → <code>{n.recipient}</code>{" "}
+                  <span
+                    className={`hg-badge ${
+                      n.delivery_status === "SENT"
+                        ? "hg-badge-ok"
+                        : n.delivery_status === "FAILED"
+                          ? "hg-badge-warn"
+                          : ""
+                    }`}
+                  >
+                    {n.delivery_status}
+                  </span>{" "}
+                  <span>({formatLocalTime(n.sent_at)})</span>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
       </div>
 
       {/* Conflicts Alert */}

@@ -1,5 +1,9 @@
+import path from "node:path";
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
+
+// Prevent Browserslist from traversing parent directories outside the frontend package.
+process.env.BROWSERSLIST_ROOT_PATH ??= path.resolve(import.meta.dirname);
 
 export default defineConfig({
   plugins: [react()],

@@ -1,0 +1,71 @@
+"""HOMEGUARD Smart Home platform: adapters, repository, registry, controller, & automation."""
+
+from homeguard.smarthome.adapter import (
+    HomeAssistantSmartHomeAdapter,
+    MatterSmartHomeAdapter,
+    SimulatedSmartHomeAdapter,
+    SmartHomeAdapter,
+)
+from homeguard.smarthome.automation import SmartHomeAutomationEngine
+from homeguard.smarthome.controller import SmartHomeController
+from homeguard.smarthome.models import (
+    AdapterConnectionStatus,
+    AdapterDiscoveryResult,
+    DiscoveredSmartDevice,
+    HaAutomationActionDomain,
+    HaAutomationExecutionRecord,
+    HaAutomationRuleRecord,
+    HaAutomationTriggerType,
+    HaSafetyAcknowledgementRecord,
+    HaSafetyAlertStatus,
+    HaSafetySeverity,
+    HaVerificationStage,
+    SmartAutomationRuleRecord,
+    SmartAutomationTrigger,
+    SmartCommandName,
+    SmartDeviceCommand,
+    SmartDeviceEventRecord,
+    SmartDeviceProvider,
+    SmartDeviceRecord,
+    SmartDeviceType,
+    SmartHomeCommandError,
+    SmartHomeOverview,
+    SmartRoomGroup,
+    SmartRoomPermissionRecord,
+)
+from homeguard.smarthome.registry import SmartDeviceRegistry
+from homeguard.smarthome.repository import SmartDeviceRepository
+
+__all__ = [
+    "AdapterConnectionStatus",
+    "AdapterDiscoveryResult",
+    "DiscoveredSmartDevice",
+    "HaAutomationActionDomain",
+    "HaAutomationExecutionRecord",
+    "HaAutomationRuleRecord",
+    "HaAutomationTriggerType",
+    "HaSafetyAcknowledgementRecord",
+    "HaSafetyAlertStatus",
+    "HaSafetySeverity",
+    "HaVerificationStage",
+    "HomeAssistantSmartHomeAdapter",
+    "MatterSmartHomeAdapter",
+    "SimulatedSmartHomeAdapter",
+    "SmartAutomationRuleRecord",
+    "SmartAutomationTrigger",
+    "SmartCommandName",
+    "SmartDeviceCommand",
+    "SmartDeviceEventRecord",
+    "SmartDeviceProvider",
+    "SmartDeviceRecord",
+    "SmartDeviceRegistry",
+    "SmartDeviceRepository",
+    "SmartDeviceType",
+    "SmartHomeAdapter",
+    "SmartHomeAutomationEngine",
+    "SmartHomeCommandError",
+    "SmartHomeController",
+    "SmartHomeOverview",
+    "SmartRoomGroup",
+    "SmartRoomPermissionRecord",
+]

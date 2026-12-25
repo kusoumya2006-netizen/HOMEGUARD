@@ -56,6 +56,7 @@ class HttpxHaTransport:
             timeout=timeout_sec,
             verify=verify_tls,
             follow_redirects=False,
+            trust_env=False,
         ) as client:
             res = client.request(method, url, headers=headers, json=json_body)
         try:
@@ -295,20 +296,40 @@ class HomeAssistantAdapter:
             attrs: dict[str, Any] = raw_attrs if isinstance(raw_attrs, dict) else {}
             state_str = str(raw.get("state") or "unknown")
             supported_features = int(attrs.get("supported_features") or 0)
+            is_monitoring_only_lock = domain == "lock" and self._settings.lock_monitoring_only
             controllable = (
                 domain in SUPPORTED_CONTROL_DOMAINS
+                and not is_monitoring_only_lock
                 and state_str not in {"unavailable", "unknown"}
                 and (
                     domain in {"light", "switch", "lock", "automation", "scene", "cover", "fan"}
                     or supported_features > 0
                 )
             )
-            allowed_keys = {"friendly_name", "temperature", "unit_of_measurement", "brightness"}
+            allowed_keys = {
+                "friendly_name",
+                "temperature",
+                "unit_of_measurement",
+                "brightness",
+                "battery_level",
+                "battery",
+                "source",
+                "simulated",
+                "device_model",
+                "device_id",
+                "availability_state",
+            }
             norm_attrs = {k: v for k, v in attrs.items() if k in allowed_keys}
+            if is_monitoring_only_lock:
+                norm_attrs["monitoring_only"] = True
             norm_attrs["control_scope"] = (
-                "LOCAL_HOME_ASSISTANT_OR_MATTER"
-                if domain == "lock"
-                else "LOCAL_HOME_ASSISTANT"
+                "MONITORING_ONLY_LOCK"
+                if is_monitoring_only_lock
+                else (
+                    "LOCAL_HOME_ASSISTANT_OR_MATTER"
+                    if domain == "lock"
+                    else "LOCAL_HOME_ASSISTANT"
+                )
             )
             devices.append(
                 HomeOperationDevice(
@@ -350,6 +371,17 @@ class HomeAssistantAdapter:
             raise HomeAssistantControlError(
                 f"Device '{entity_id}' does not support verified local control ({target.state}).",
                 error_code="HA_CAPABILITY_UNSUPPORTED",
+            )
+
+        if (
+            target.domain == "lock"
+            and action in {"lock", "unlock"}
+            and self._settings.lock_monitoring_only
+        ):
+            raise HomeAssistantControlError(
+                f"Lock '{entity_id}' is in monitoring-only mode; "
+                "automatic or remote lock/unlock is disabled.",
+                error_code="HA_LOCK_MONITORING_ONLY",
             )
 
         if target.source == "simulator":

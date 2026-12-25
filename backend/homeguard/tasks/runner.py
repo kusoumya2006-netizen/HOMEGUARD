@@ -39,6 +39,14 @@ class DeterministicRoutineRunner:
         self._demo_tasks = tuple(demo_tasks) if demo_tasks is not None else build_demo_task_specs()
         self._on_db_failure = on_db_failure
         self._utc_now_fn = utc_now_fn
+        self._step_block_checker: Callable[[str, str], tuple[bool, str | None]] | None = None
+
+    def attach_step_block_checker(
+        self,
+        checker: Callable[[str, str], tuple[bool, str | None]] | None,
+    ) -> None:
+        """Attach a dependency/policy blocker evaluated before persisting step outcomes."""
+        self._step_block_checker = checker
 
     def _run_db_op(self, fn: Callable[[], object]) -> object:
         try:
@@ -111,6 +119,12 @@ class DeterministicRoutineRunner:
                     f"Voice report cannot complete a {pending_step.verification_mode.value} step"
                 )
             step_id = session.current_step_id
+            if not mark_unverified and self._step_block_checker is not None:
+                allowed, block_reason = self._step_block_checker(session_id, step_id)
+                if not allowed:
+                    raise InvalidSessionTransitionError(
+                        block_reason or "Routine step is currently blocked."
+                    )
             result = self._repository.record_step_outcome(
                 session_id=session_id,
                 step_id=step_id,

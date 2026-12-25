@@ -9,6 +9,9 @@ import {
   isSnapshotStale,
 } from "../node_modules/.tmp-test-dist/actionGuard.js";
 import {
+  clearAuthDiagnostics,
+  evaluateApiBaseUrl,
+  getRecentAuthDiagnostics,
   HomeguardDemoApiClient,
   HomeguardParentApiClient,
   resolveApiBaseUrl,
@@ -21,10 +24,14 @@ import {
   ParentPortalView,
   formatVerificationBadge,
 } from "../node_modules/.tmp-test-dist/ParentPortalView.js";
+import { PRIMARY_NAV_ITEMS } from "../node_modules/.tmp-test-dist/App.js";
 import { HomeView } from "../node_modules/.tmp-test-dist/HomeView.js";
 import { RoutineView } from "../node_modules/.tmp-test-dist/RoutineView.js";
 import { WeeklyIntelligenceSection } from "../node_modules/.tmp-test-dist/WeeklyIntelligenceSection.js";
 import { FamilyView } from "../node_modules/.tmp-test-dist/FamilyView.js";
+import { HomeAssistantSection } from "../node_modules/.tmp-test-dist/HomeAssistantSection.js";
+import { IntelligenceHubView } from "../node_modules/.tmp-test-dist/IntelligenceHubView.js";
+import { LifePlannerView } from "../node_modules/.tmp-test-dist/LifePlannerView.js";
 import { OperationsView } from "../node_modules/.tmp-test-dist/OperationsView.js";
 import { ResourcesView } from "../node_modules/.tmp-test-dist/ResourcesView.js";
 import { CompanionView } from "../node_modules/.tmp-test-dist/CompanionView.js";
@@ -39,6 +46,12 @@ import { ExperienceCentreView } from "../node_modules/.tmp-test-dist/ExperienceC
 import { HomeguardGuideDrawer } from "../node_modules/.tmp-test-dist/HomeguardGuideDrawer.js";
 import { DataPrivacyCentre } from "../node_modules/.tmp-test-dist/DataPrivacyCentre.js";
 import { SignInView } from "../node_modules/.tmp-test-dist/SignInView.js";
+import { SmartHomeView } from "../node_modules/.tmp-test-dist/SmartHomeView.js";
+import { ProductExperienceView } from "../node_modules/.tmp-test-dist/ProductExperienceView.js";
+import {
+  HARDWARE_GUIDES,
+  WALKTHROUGH_CHAPTERS,
+} from "../node_modules/.tmp-test-dist/productExperienceData.js";
 
 const NOOP_ACTIONS = {
   onSimulateDoorOpen: () => {},
@@ -2255,16 +2268,92 @@ test("WeeklyIntelligenceSection and Gmail API client render proposals, conflicts
     createElement(WeeklyIntelligenceSection, {
       gmailStatus: {
         oauth_configured: true,
-        required_scope: "https://www.googleapis.com/auth/gmail.readonly",
-        redirect_uri: "http://127.0.0.1:5173/gmail-callback",
+        dedicated_account_email: "guardhome76@gmail.com",
+        required_scope:
+          "https://www.googleapis.com/auth/gmail.readonly https://www.googleapis.com/auth/gmail.send",
+        required_scopes: [
+          "https://www.googleapis.com/auth/gmail.readonly",
+          "https://www.googleapis.com/auth/gmail.send",
+        ],
+        redirect_uri: "http://127.0.0.1:5173/api/integrations/gmail/callback",
         setup_requirements: ["HOMEGUARD_GMAIL__CLIENT_ID"],
         status: "CONNECTED",
-        granted_scope: "https://www.googleapis.com/auth/gmail.readonly",
+        account_email: "guardhome76@gmail.com",
+        granted_scope:
+          "https://www.googleapis.com/auth/gmail.readonly https://www.googleapis.com/auth/gmail.send",
         token_expires_at_utc: "2026-12-16T11:00:00Z",
-        account_hint: null,
+        account_hint: "guardhome76@gmail.com",
+        last_history_id: "512",
+        connected_at: "2026-12-16T09:00:00Z",
         last_sync_at_utc: "2026-12-16T10:00:00Z",
-        last_sync_status: "synced_3_messages_2_new",
+        last_sync_status: "history_incremental_1_processed",
         last_error_code: null,
+        trusted_senders: [
+          {
+            id: "ts-1",
+            email_address: "coach@club.org",
+            label: "Soccer Coach",
+            can_send_incoming: true,
+            can_receive_notifications: false,
+            created_at: "2026-12-16T09:00:00Z",
+            updated_at: "2026-12-16T09:00:00Z",
+          },
+        ],
+        authorized_recipients: ["parent-alert@example.com"],
+      },
+      gmailEvents: {
+        connection: {
+          status: "CONNECTED",
+          account_email: "guardhome76@gmail.com",
+          last_history_id: "512",
+          last_sync_at_utc: "2026-12-16T10:00:00Z",
+          last_sync_status: "history_incremental_1_processed",
+        },
+        processed_messages: [
+          {
+            id: "pm-1",
+            gmail_message_id: "msg-1",
+            rfc_message_id: "<msg-1@club.org>",
+            sender: "coach@club.org",
+            recipient: "guardhome76@gmail.com",
+            subject: "Weekly Soccer Practice",
+            received_at: "2026-12-16T10:00:00Z",
+            sender_verified: true,
+            processing_status: "ACCEPTED",
+            urgency_level: "HIGH",
+            event_id: "gmail-evt-1",
+            processed_at: "2026-12-16T10:01:00Z",
+          },
+        ],
+        notification_logs: [
+          {
+            id: "nl-1",
+            notification_type: "SAFETY_EXCEPTION",
+            dedup_key: "alert-1",
+            recipient: "parent-alert@example.com",
+            sender_email: "guardhome76@gmail.com",
+            subject: "Critical Door Alert",
+            rfc_message_id: "<out-1@homeguard.local>",
+            gmail_message_id: "gmail-sent-1",
+            delivery_status: "SENT",
+            attempt_count: 1,
+            error_code: null,
+            error_detail: null,
+            sent_at: "2026-12-16T10:02:00Z",
+          },
+        ],
+        trusted_senders: [
+          {
+            id: "ts-1",
+            email_address: "coach@club.org",
+            label: "Soccer Coach",
+            can_send_incoming: true,
+            can_receive_notifications: false,
+            created_at: "2026-12-16T09:00:00Z",
+            updated_at: "2026-12-16T09:00:00Z",
+          },
+        ],
+        authorized_recipients: ["parent-alert@example.com"],
       },
       weeklyPlan: {
         grouped_by_weekday: {
@@ -2362,6 +2451,10 @@ test("WeeklyIntelligenceSection and Gmail API client render proposals, conflicts
   );
 
   assert.match(weeklyHtml, /Gmail: CONNECTED/);
+  assert.match(weeklyHtml, /guardhome76@gmail\.com/);
+  assert.match(weeklyHtml, /GMAIL_INCOMING_EMAIL Events/);
+  assert.match(weeklyHtml, /Notification Delivery Log/);
+  assert.match(weeklyHtml, /Critical Door Alert/);
   assert.match(weeklyHtml, /Schedule conflicts detected \(1\)/);
   assert.match(weeklyHtml, /Pending Parent Approvals \(1\)/);
   assert.match(weeklyHtml, /Weekly Soccer Practice/);
@@ -2386,18 +2479,35 @@ test("WeeklyIntelligenceSection and Gmail API client render proposals, conflicts
   );
   client.setCsrfToken("csrf-gmail");
   await client.getGmailStatus();
+  await client.startGmailOAuth();
   await client.syncGmailMessages();
   await client.editProposedTask("gtask-1", { weekday: "TUESDAY" });
   await client.approveProposedTask("gtask-1", "routine-demo-arrival", "CHILD_REPORTED");
   await client.rejectProposedTask("gtask-2");
+  await client.getGmailEvents();
+  await client.addGmailTrustedSender({ email_address: "parent-alert@example.com", label: "Mom" });
+  await client.removeGmailTrustedSender("coach@club.org");
+  await client.sendGmailNotification({
+    recipient_email: "parent-alert@example.com",
+    subject: "Alert",
+    body_text: "Test notice",
+  });
   await client.disconnectGmail(true);
-  assert.match(calls[0].url, /\/api\/v1\/gmail\/status$/);
-  assert.equal(calls[1].method, "POST");
-  assert.equal(calls[1].csrf, "csrf-gmail");
-  assert.equal(calls[2].method, "PATCH");
-  assert.match(calls[3].url, /\/api\/v1\/gmail\/tasks\/gtask-1\/approve$/);
-  assert.match(calls[4].url, /\/api\/v1\/gmail\/tasks\/gtask-2\/reject$/);
-  assert.match(calls[5].url, /\/api\/v1\/gmail\/disconnect$/);
+  assert.match(calls[0].url, /\/api\/integrations\/gmail\/status$/);
+  assert.match(calls[1].url, /\/api\/integrations\/gmail\/auth$/);
+  assert.equal(calls[2].method, "POST");
+  assert.equal(calls[2].csrf, "csrf-gmail");
+  assert.match(calls[2].url, /\/api\/integrations\/gmail\/sync$/);
+  assert.equal(calls[3].method, "PATCH");
+  assert.match(calls[4].url, /\/api\/v1\/gmail\/tasks\/gtask-1\/approve$/);
+  assert.match(calls[5].url, /\/api\/v1\/gmail\/tasks\/gtask-2\/reject$/);
+  assert.match(calls[6].url, /\/api\/integrations\/gmail\/events$/);
+  assert.match(calls[7].url, /\/api\/integrations\/gmail\/trusted-senders$/);
+  assert.equal(calls[7].csrf, "csrf-gmail");
+  assert.match(calls[8].url, /\/api\/integrations\/gmail\/trusted-senders\/coach%40club\.org$/);
+  assert.equal(calls[8].method, "DELETE");
+  assert.match(calls[9].url, /\/api\/integrations\/gmail\/notifications\/send$/);
+  assert.match(calls[10].url, /\/api\/integrations\/gmail\/disconnect$/);
 });
 
 test("Architecture v1.0 household views (Family, Operations, Resources, Companion) render & wire APIs", async () => {
@@ -2868,4 +2978,3029 @@ test("RoutineView renders daily chore occurrence dates, CUSTOM recurrence, and v
   assert.match(html, /2026-12-17/);
   assert.match(html, /Completed \(PARENT_VERIFIED\) by parent/);
   assert.match(html, /<option value="CUSTOM">Custom schedule<\/option>/);
+});
+
+test("HomeView and OperationsView distinguish connected, disconnected, unavailable, reconnecting, stale, unknown, SIMULATED vs PHYSICAL", () => {
+  const baseTelemetry = {
+    adapter_id: "home-assistant-door-1",
+    adapter_type: "home_assistant",
+    entity_id: "lock.front_door_switchbot_lock_ultra_simulated",
+    door_entity_id: "binary_sensor.front_door_contact_simulated",
+    device_name: "Front Door SwitchBot Lock Ultra (Simulated)",
+    connection_status: "connected",
+    health_state: "HEALTHY",
+    lock_state: "UNLOCKED",
+    door_state: "CLOSED",
+    battery_level: 88,
+    source: "SIMULATED",
+    raw_source: "SIMULATED_SWITCHBOT",
+    last_event_utc: "2026-12-23T05:10:00Z",
+    last_heartbeat_utc: "2026-12-23T05:10:05Z",
+    last_error_code: null,
+    last_error_detail: null,
+    reconnect_attempts: 0,
+    stale: false,
+    monitoring_only: true,
+  };
+
+  const connectedSimHome = renderToStaticMarkup(
+    createElement(HomeView, {
+      snapshot: {
+        session_id: null,
+        fsm_state: "IDLE",
+        arrival_status: null,
+        identity_verified: false,
+        degraded_mode: false,
+        degraded_error_code: null,
+        recovery_gate_state: "NORMAL_OPERATION",
+        current_step_id: null,
+        routine_id: "routine-demo-arrival",
+        started_at_utc: null,
+        ended_at_utc: null,
+        emergency_active: false,
+        preempted_from_state: null,
+        alarm_silenced: false,
+        storage_unavailable: false,
+        durable_persisted: false,
+        alert_id: null,
+        help_active: false,
+        help_escalated: false,
+        mic_state: "CAPTURE_INACTIVE",
+        door_adapter_health: "HEALTHY",
+        latest_door_event: null,
+        door_device: baseTelemetry,
+        steps: [],
+      },
+      routines: [],
+      door: null,
+      readiness: null,
+      busy: false,
+      onConfirmArrival: () => {},
+      onAckEmergency: () => {},
+      onNavigate: () => {},
+    }),
+  );
+
+  assert.match(connectedSimHome, /Front Door SwitchBot Lock Ultra \(Simulated\)/);
+  assert.match(connectedSimHome, /UNLOCKED/);
+  assert.match(connectedSimHome, /Battery 88%/);
+  assert.match(connectedSimHome, /SIMULATED/);
+  assert.match(connectedSimHome, /Connected · Simulated/);
+  assert.match(connectedSimHome, /Monitoring-only/);
+  assert.match(connectedSimHome, /No active arrival/);
+
+  const physicalOps = renderToStaticMarkup(
+    createElement(OperationsView, {
+      role: "ADMIN_PARENT",
+      operations: {
+        configured: true,
+        connected: true,
+        mode: "HOME_ASSISTANT_LIVE",
+        detail: "Connected to local Home Assistant over private LAN.",
+        devices: [],
+        maintenance: [],
+        door_device: {
+          ...baseTelemetry,
+          device_name: "Front Door SwitchBot Lock Ultra",
+          lock_state: "LOCKED",
+          source: "PHYSICAL",
+          raw_source: "SWITCHBOT_BLE",
+        },
+      },
+      busy: false,
+      devAvailable: true,
+      onControlDevice: () => {},
+      onCreateMaintenance: async () => true,
+      onCompleteMaintenance: () => {},
+    }),
+  );
+  assert.match(physicalOps, /Connected · Physical/);
+  assert.match(physicalOps, /LOCKED/);
+  assert.match(physicalOps, /monitoring-only/);
+
+  const unavailableHtml = renderToStaticMarkup(
+    createElement(OperationsView, {
+      role: "ADMIN_PARENT",
+      operations: {
+        configured: true,
+        connected: false,
+        mode: "DEGRADED_DISCONNECTED",
+        detail: "Disconnected",
+        devices: [],
+        maintenance: [],
+        door_device: {
+          ...baseTelemetry,
+          connection_status: "unavailable",
+          health_state: "DEGRADED",
+          lock_state: "UNAVAILABLE",
+          last_error_code: "HA_ENTITY_UNAVAILABLE",
+          last_error_detail: "Lock entity unavailable",
+        },
+      },
+      busy: false,
+      devAvailable: false,
+      onControlDevice: () => {},
+      onCreateMaintenance: async () => true,
+      onCompleteMaintenance: () => {},
+    }),
+  );
+  assert.match(unavailableHtml, /Unavailable/);
+  assert.match(unavailableHtml, /Lock entity unavailable/);
+  assert.doesNotMatch(unavailableHtml, /Connected · Physical/);
+  assert.doesNotMatch(unavailableHtml, /Ready/);
+
+  const reconnectingHtml = renderToStaticMarkup(
+    createElement(OperationsView, {
+      role: "ADMIN_PARENT",
+      operations: {
+        configured: true,
+        connected: false,
+        mode: "DEGRADED_DISCONNECTED",
+        detail: "Reconnecting",
+        devices: [],
+        maintenance: [],
+        door_device: {
+          ...baseTelemetry,
+          connection_status: "reconnecting",
+          health_state: "OFFLINE",
+          lock_state: "RECONNECTING",
+          reconnect_attempts: 3,
+          last_error_detail: "Home Assistant WebSocket disconnected",
+        },
+      },
+      busy: false,
+      devAvailable: false,
+      onControlDevice: () => {},
+      onCreateMaintenance: async () => true,
+      onCompleteMaintenance: () => {},
+    }),
+  );
+  assert.match(reconnectingHtml, /Reconnecting \(attempt 3\)/);
+  assert.match(reconnectingHtml, /Home Assistant WebSocket disconnected/);
+
+  const staleHtml = renderToStaticMarkup(
+    createElement(OperationsView, {
+      role: "ADMIN_PARENT",
+      operations: {
+        configured: true,
+        connected: true,
+        mode: "HOME_ASSISTANT_LIVE",
+        detail: "Live",
+        devices: [],
+        maintenance: [],
+        door_device: {
+          ...baseTelemetry,
+          connection_status: "stale",
+          health_state: "DEGRADED",
+          stale: true,
+          last_error_code: "STALE_EVENT",
+        },
+      },
+      busy: false,
+      devAvailable: false,
+      onControlDevice: () => {},
+      onCreateMaintenance: async () => true,
+      onCompleteMaintenance: () => {},
+    }),
+  );
+  assert.match(staleHtml, /Stale state/);
+
+  const unknownHtml = renderToStaticMarkup(
+    createElement(OperationsView, {
+      role: "ADMIN_PARENT",
+      operations: {
+        configured: false,
+        connected: false,
+        mode: "SIMULATOR_FALLBACK",
+        detail: "Fallback",
+        devices: [],
+        maintenance: [],
+        door_device: {
+          ...baseTelemetry,
+          connection_status: "unknown",
+          health_state: "DEGRADED",
+          lock_state: "UNKNOWN",
+          source: "UNKNOWN",
+        },
+      },
+      busy: false,
+      devAvailable: false,
+      onControlDevice: () => {},
+      onCreateMaintenance: async () => true,
+      onCompleteMaintenance: () => {},
+    }),
+  );
+  assert.match(unknownHtml, /Unknown/);
+});
+
+
+test("Contextual intelligence UI renders correlation, blocked/overdue steps, exceptions, decisions, & policy controls", async () => {
+  const sampleContext = {
+    evaluated_at_utc: "2026-12-23T12:00:00Z",
+    correlation: {
+      correlation_key: "sess-1|OPEN|CHILD_SELF_CONFIRMED",
+      active_session_id: "sess-1",
+      summary: "Child checked in; awaiting parent arrival confirmation",
+      explanation: "Front door opened and child confirmed check-in; parent confirmation required before routine activation.",
+      conflicts: [
+        {
+          code: "ROUTINE_PENDING_PARENT_CONFIRMATION",
+          severity: "WARNING",
+          summary: "Routine gated pending parent arrival confirmation",
+          explanation: "Policy requires explicit PARENT_CONFIRMED verification before routine steps advance.",
+          evidence: { session_id: "sess-1" },
+        },
+      ],
+      associated_signals: { door_state: "OPEN", lock_state: "UNLOCKED" },
+      duplicate_or_replay_count: 0,
+      offline_event_detected: false,
+      late_confirmation_detected: false,
+    },
+    step_statuses: [
+      {
+        step_id: "step-1",
+        step_order: 1,
+        title: "Put backpack away",
+        verification_mode: "CHILD_REPORTED",
+        completed: false,
+        verification_status: null,
+        blocked: true,
+        blocked_reason: "Waiting for parent arrival confirmation before activating or advancing task.",
+        depends_on_step_id: null,
+        requires_parent_confirmation: true,
+        overdue: true,
+        overdue_seconds: 600,
+        reminder_attempts: 2,
+        max_reminders: 3,
+      },
+    ],
+    open_exceptions: [
+      {
+        id: "exc-1",
+        dedup_key: "arrival:unconfirmed:sess-1",
+        category: "ARRIVAL",
+        code: "UNCONFIRMED_ARRIVAL",
+        severity: "WARNING",
+        session_id: "sess-1",
+        entity_id: "lock.front_door",
+        step_id: null,
+        reason: "Child checked in; awaiting parent arrival confirmation.",
+        evidence: { identity_verified: false },
+        recommended_action: "Confirm arrival as parent to verify child identity.",
+        status: "OPEN",
+        parent_notified: true,
+        detected_at_utc: "2026-12-23T12:00:00Z",
+        updated_at_utc: "2026-12-23T12:00:00Z",
+        resolved_at_utc: null,
+        resolved_by: null,
+        resolution_note: null,
+      },
+    ],
+    recent_actions: [
+      {
+        id: "act-1",
+        idempotency_key: "req-parent-confirm:sess-1",
+        action_type: "REQUEST_PARENT_CONFIRMATION",
+        trigger_condition: "arrival_status=CHILD_SELF_CONFIRMED",
+        supporting_evidence: { session_id: "sess-1" },
+        authorization_policy: "policy.notification_preferences.in_app_alerts",
+        session_id: "sess-1",
+        step_id: null,
+        exception_id: "exc-1",
+        status: "PENDING_APPROVAL",
+        failure_reason: null,
+        created_at_utc: "2026-12-23T12:00:00Z",
+        executed_at_utc: null,
+        decided_by: null,
+      },
+    ],
+    recent_decisions: [
+      {
+        id: "dec-1",
+        session_id: "sess-1",
+        correlation_key: "sess-1|OPEN|CHILD_SELF_CONFIRMED",
+        decision_kind: "CONFLICT_DETECTED",
+        summary: "Child checked in; awaiting parent arrival confirmation",
+        explanation: "Correlated front door event with unconfirmed check-in.",
+        evidence: {},
+        signals: {},
+        outcome: "CONFLICT",
+        created_at_utc: "2026-12-23T12:00:00Z",
+      },
+    ],
+    policy: {
+      policy_id: "default",
+      require_parent_confirm_for_routine: true,
+      arrival_confirm_timeout_sec: 300,
+      routine_overdue_threshold_sec: 600,
+      reminder_interval_sec: 180,
+      max_reminders: 3,
+      auto_start_routine_on_confirmed_arrival: true,
+      auto_escalate_unconfirmed_arrival: true,
+      auto_pause_blocked_routine: true,
+      allow_automatic_unlock: false,
+      notification_preferences: { in_app_alerts: true },
+      device_permissions: { allow_automatic_unlock: false },
+      emergency_rules: {},
+      privacy_mode: "ZERO_TRANSCRIPT",
+      session_retention_days: 30,
+      updated_at_utc: "2026-12-23T12:00:00Z",
+      updated_by: "SYSTEM",
+    },
+  };
+
+  const homeHtml = renderToStaticMarkup(
+    createElement(HomeView, {
+      snapshot: null,
+      routines: [],
+      door: null,
+      readiness: null,
+      intelligenceContext: sampleContext,
+      busy: false,
+      onConfirmArrival: () => {},
+      onAckEmergency: () => {},
+      onDecideAction: () => {},
+      onDecideException: () => {},
+      onNavigate: () => {},
+    }),
+  );
+  assert.match(homeHtml, /Contextual Intelligence/);
+  assert.match(homeHtml, /ROUTINE_PENDING_PARENT_CONFIRMATION|Routine gated pending parent arrival confirmation/);
+  assert.match(homeHtml, /REQUEST_PARENT_CONFIRMATION/);
+  assert.match(homeHtml, /UNCONFIRMED_ARRIVAL/);
+
+  const routineHtml = renderToStaticMarkup(
+    createElement(RoutineView, {
+      role: "ADMIN_PARENT",
+      snapshot: null,
+      routines: [
+        {
+          id: "routine-demo-arrival",
+          name: "Afternoon Arrival",
+          active: true,
+          steps: [
+            {
+              id: "step-1",
+              routine_id: "routine-demo-arrival",
+              step_order: 1,
+              title: "Put backpack away",
+              prompt_template: "Put your backpack away",
+              verification_mode: "CHILD_REPORTED",
+              is_blocking: false,
+              reminder_interval_sec: 180,
+              max_reminders: 3,
+            },
+          ],
+        },
+      ],
+      intelligenceContext: sampleContext,
+      busy: false,
+      onPauseSession: () => {},
+      onResumeSession: () => {},
+      onOverrideStep: () => {},
+      onSaveStep: async () => true,
+      onSaveStepRule: async () => true,
+    }),
+  );
+  assert.match(routineHtml, /Blocked/);
+  assert.match(routineHtml, /Overdue/);
+  assert.match(routineHtml, /Reminders: 2\/3/);
+  assert.match(routineHtml, /Configure rule/);
+
+  const safetyHtml = renderToStaticMarkup(
+    createElement(SafetyView, {
+      authSession: {
+        authenticated: true,
+        account_id: "parent-1",
+        username: "parent",
+        role: "ADMIN_PARENT",
+        totp_enabled: false,
+        step_up_valid: true,
+        csrf_token: "csrf-123",
+      },
+      snapshot: null,
+      intelligenceContext: sampleContext,
+      busy: false,
+      onAckEmergency: () => {},
+      onClearEmergency: () => {},
+      onAuthorizeRecovery: () => {},
+      onDecideAction: () => {},
+      onDecideException: () => {},
+      onStepUp: () => {},
+    }),
+  );
+  assert.match(safetyHtml, /Proactive Exception Engine/);
+  assert.match(safetyHtml, /Pending Parent Interventions/);
+
+  const activityHtml = renderToStaticMarkup(
+    createElement(ActivityView, {
+      authSession: {
+        authenticated: true,
+        account_id: "parent-1",
+        username: "parent",
+        role: "ADMIN_PARENT",
+        totp_enabled: false,
+        step_up_valid: true,
+        csrf_token: "csrf-123",
+      },
+      auditLogs: [],
+      liveEvents: [],
+      intelligenceContext: sampleContext,
+      busy: false,
+      onRefresh: () => {},
+      onEvaluateIntelligence: () => {},
+      onStepUp: () => {},
+    }),
+  );
+  assert.match(activityHtml, /Explainable Intelligence/);
+  assert.match(activityHtml, /Evaluate context now/);
+
+  const settingsHtml = renderToStaticMarkup(
+    createElement(SettingsView, {
+      authSession: {
+        authenticated: true,
+        account_id: "parent-1",
+        username: "parent",
+        role: "ADMIN_PARENT",
+        totp_enabled: false,
+        step_up_valid: true,
+        csrf_token: "csrf-123",
+      },
+      snapshot: null,
+      readiness: null,
+      accounts: [],
+      intelligencePolicy: sampleContext.policy,
+      lastBackupResult: null,
+      busy: false,
+      onStepUp: () => {},
+      onExportBackup: () => {},
+      onAuthorizeRecovery: () => {},
+      onSetupTotp: () => {},
+      onCreateAccount: async () => true,
+      onUpdatePolicy: async () => true,
+      onLogout: () => {},
+    }),
+  );
+  assert.match(settingsHtml, /Auto-unlock locked OFF/);
+  assert.match(settingsHtml, /Save household policy/);
+
+  // Verify HomeguardParentApiClient sends CSRF on policy/rule/action/exception mutations
+  const requests = [];
+  const fakeFetch = async (url, init = {}) => {
+    requests.push({ url, method: init.method ?? "GET", headers: init.headers ?? {} });
+    if (url.endsWith("/api/v1/auth/login")) {
+      return new Response(
+        JSON.stringify({
+          authenticated: true,
+          account_id: "p1",
+          username: "parent",
+          role: "ADMIN_PARENT",
+          totp_enabled: false,
+          step_up_valid: true,
+          csrf_token: "csrf-intel-xyz",
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    }
+    return new Response(JSON.stringify(sampleContext), {
+      status: 200,
+      headers: { "Content-Type": "application/json" },
+    });
+  };
+  const client = new HomeguardParentApiClient(fakeFetch, "");
+  await client.login("parent", "pw");
+  await client.getIntelligenceContext();
+  await client.updateHouseholdPolicy({ require_parent_confirm_for_routine: true });
+  await client.upsertStepRule("step-2", {
+    depends_on_step_id: "step-1",
+    requires_parent_confirmation: false,
+    overdue_after_sec: 600,
+    condition_type: "PREREQUISITE_COMPLETED",
+  });
+  await client.decideOrchestratedAction("act-1", "APPROVE");
+  await client.decideHouseholdException("exc-1", "RESOLVED");
+
+  const putPolicy = requests.find((r) => r.url.endsWith("/api/v1/intelligence/policies") && r.method === "PUT");
+  const putRule = requests.find((r) => r.url.endsWith("/api/v1/intelligence/steps/step-2/rule"));
+  const postAction = requests.find((r) => r.url.endsWith("/api/v1/intelligence/actions/act-1/decide"));
+  const postExc = requests.find((r) => r.url.endsWith("/api/v1/intelligence/exceptions/exc-1/decide"));
+  assert.equal(putPolicy?.headers?.["X-CSRF-Token"], "csrf-intel-xyz");
+  assert.equal(putRule?.headers?.["X-CSRF-Token"], "csrf-intel-xyz");
+  assert.equal(postAction?.headers?.["X-CSRF-Token"], "csrf-intel-xyz");
+  assert.equal(postExc?.headers?.["X-CSRF-Token"], "csrf-intel-xyz");
+});
+
+
+test("SignInView renders Try Demo button without credentials and HomeguardParentApiClient dispatches demo endpoints", async () => {
+  let demoClicked = false;
+  const html = renderToStaticMarkup(
+    createElement(SignInView, {
+      busy: false,
+      error: null,
+      devAvailable: false,
+      onLogin: () => {},
+      onStartDemo: () => {
+        demoClicked = true;
+      },
+    }),
+  );
+  assert.match(html, /Try Demo/);
+  assert.match(html, /Explore how intelligent household management works/);
+  assert.equal(demoClicked, false);
+
+  const calls = [];
+  const sampleCtx = {
+    evaluated_at_utc: "2026-12-23T12:00:00Z",
+    correlation: {
+      correlation_key: "demo",
+      active_session_id: "sess-demo-1",
+      summary: "Simulated door opened",
+      explanation: "Demo explanation",
+      conflicts: [],
+      associated_signals: {},
+      duplicate_or_replay_count: 0,
+      offline_event_detected: false,
+      late_confirmation_detected: false,
+    },
+    step_statuses: [],
+    open_exceptions: [],
+    recent_actions: [],
+    recent_decisions: [],
+    policy: {
+      policy_id: "default",
+      require_parent_confirm_for_routine: false,
+      arrival_confirm_timeout_sec: 300,
+      routine_overdue_threshold_sec: 120,
+      reminder_interval_sec: 180,
+      max_reminders: 3,
+      auto_start_routine_on_confirmed_arrival: true,
+      auto_escalate_unconfirmed_arrival: true,
+      auto_pause_blocked_routine: true,
+      allow_automatic_unlock: false,
+      notification_preferences: {},
+      device_permissions: {},
+      emergency_rules: {},
+      privacy_mode: "ZERO_TRANSCRIPT",
+      session_retention_days: 30,
+      updated_at_utc: "2026-12-23T12:00:00Z",
+      updated_by: "SYSTEM",
+    },
+  };
+  const fakeFetch = async (url, init = {}) => {
+    calls.push({ url, method: init.method ?? "GET", headers: init.headers ?? {}, body: init.body });
+    if (url.endsWith("/api/v1/auth/demo") || url.endsWith("/api/v1/auth/demo/reset")) {
+      return new Response(
+        JSON.stringify({
+          authenticated: true,
+          account_id: "demo-acct-1",
+          username: "demo-parent",
+          role: "ADMIN_PARENT",
+          csrf_token: "csrf-demo-99",
+          step_up_valid: true,
+          totp_enabled: false,
+          totp_required: false,
+          totp_enrollment_pending: false,
+          caregiver_accounts_enabled: true,
+          is_demo: true,
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    }
+    return new Response(
+      JSON.stringify({ action: "simulate_door_open", message: "ok", context: sampleCtx }),
+      { status: 200, headers: { "Content-Type": "application/json" } },
+    );
+  };
+
+  const client = new HomeguardParentApiClient(fakeFetch, "");
+  const sess = await client.startDemoSession();
+  assert.equal(sess.is_demo, true);
+  assert.equal(client.getCsrfToken(), "csrf-demo-99");
+  await client.runPublicDemoAction("simulate_door_open");
+  await client.resetDemoSession();
+
+  assert.equal(calls[0].url, "/api/v1/auth/demo");
+  assert.equal(calls[0].method, "POST");
+  assert.equal(calls[1].url, "/api/v1/demo/actions");
+  assert.equal(calls[1].headers["X-CSRF-Token"], "csrf-demo-99");
+  assert.equal(calls[2].url, "/api/v1/auth/demo/reset");
+  assert.equal(calls[2].headers["X-CSRF-Token"], "csrf-demo-99");
+});
+
+test("SmartHomeView renders room groups, lighting controls, offline alert, & SmartHome API client enforces CSRF", async () => {
+  const sampleOverview = {
+    providers: [
+      {
+        provider: "HOME_ASSISTANT",
+        configured: true,
+        connected: true,
+        mode: "HOME_ASSISTANT_LIVE",
+        detail: "Connected locally; discovered 2 entities.",
+      },
+      {
+        provider: "MATTER",
+        configured: false,
+        connected: false,
+        mode: "UNCONFIGURED",
+        detail: "Local Matter WebSocket server URL not configured.",
+      },
+    ],
+    devices: [
+      {
+        id: "dev-hallway",
+        external_entity_id: "light.hallway_ceiling",
+        name: "Hallway Ceiling Light",
+        room: "Hallway",
+        device_type: "LIGHT",
+        provider: "SIMULATOR",
+        capabilities: ["on_off", "brightness", "color_temp"],
+        online: true,
+        power_state: "on",
+        brightness_pct: 85,
+        color_temp_kelvin: 3500,
+        attributes: {},
+        parent_controllable: true,
+        caregiver_controllable: false,
+        automation_allowed: true,
+        manual_override_active: true,
+        manual_override_until_utc: null,
+        consecutive_failures: 0,
+        last_error_code: null,
+        last_error_detail: null,
+        last_communicated_utc: "2026-12-23T08:00:00Z",
+        updated_at_utc: "2026-12-23T08:00:00Z",
+      },
+      {
+        id: "dev-bedroom-plug",
+        external_entity_id: "plug.bedroom_lamp",
+        name: "Bedroom Night Plug",
+        room: "Bedroom",
+        device_type: "PLUG",
+        provider: "MATTER",
+        capabilities: ["on_off"],
+        online: false,
+        power_state: "unavailable",
+        brightness_pct: null,
+        color_temp_kelvin: null,
+        attributes: {},
+        parent_controllable: true,
+        caregiver_controllable: false,
+        automation_allowed: true,
+        manual_override_active: false,
+        manual_override_until_utc: null,
+        consecutive_failures: 3,
+        last_error_code: "MATTER_UNREACHABLE",
+        last_error_detail: "WebSocket connection refused",
+        last_communicated_utc: "2026-12-23T07:50:00Z",
+        updated_at_utc: "2026-12-23T07:50:00Z",
+      },
+    ],
+    rooms: [
+      {
+        room: "Hallway",
+        devices: [],
+        lights_total: 1,
+        lights_on: 1,
+        online_count: 1,
+        permission: {
+          room: "Hallway",
+          automation_enabled: true,
+          caregiver_control_allowed: false,
+          max_brightness_pct: 90,
+          emergency_override_allowed: true,
+          updated_at_utc: "2026-12-23T08:00:00Z",
+          updated_by: "parent-1",
+        },
+      },
+      {
+        room: "Bedroom",
+        devices: [],
+        lights_total: 0,
+        lights_on: 0,
+        online_count: 0,
+        permission: {
+          room: "Bedroom",
+          automation_enabled: true,
+          caregiver_control_allowed: false,
+          max_brightness_pct: 60,
+          emergency_override_allowed: true,
+          updated_at_utc: "2026-12-23T08:00:00Z",
+          updated_by: "parent-1",
+        },
+      },
+    ],
+    automations: [
+      {
+        id: "auto-child-arrival-hallway",
+        name: "Child arrival hallway lighting",
+        trigger_type: "CHILD_ARRIVAL",
+        target_room: "Hallway",
+        target_device_id: null,
+        action_payload: { action: "turn_on", brightness_pct: 85 },
+        enabled: true,
+        respect_manual_override: true,
+        updated_at_utc: "2026-12-23T08:00:00Z",
+        updated_by: "parent-1",
+      },
+    ],
+    recent_events: [
+      {
+        id: "sdev-1",
+        device_id: "dev-hallway",
+        event_type: "COMMAND_EXECUTED",
+        source: "PARENT",
+        summary: "Hallway Ceiling Light set to 85%.",
+        details: {},
+        outcome: "OK",
+        created_at_utc: "2026-12-23T08:00:00Z",
+      },
+    ],
+    offline_devices: [],
+  };
+  sampleOverview.rooms[0].devices = [sampleOverview.devices[0]];
+  sampleOverview.rooms[1].devices = [sampleOverview.devices[1]];
+  sampleOverview.offline_devices = [sampleOverview.devices[1]];
+
+  const html = renderToStaticMarkup(
+    createElement(SmartHomeView, {
+      role: "ADMIN_PARENT",
+      overview: sampleOverview,
+      busy: false,
+      onSyncDevices: async () => true,
+      onCommandDevice: async () => true,
+      onControlRoomLighting: async () => true,
+      onClearManualOverride: async () => true,
+      onUpdateDevicePermissions: async () => true,
+      onUpdateRoomPermissions: async () => true,
+      onToggleAutomationRule: async () => true,
+      onTriggerAutomation: async () => true,
+      onRegisterDevice: async () => true,
+    }),
+  );
+
+  assert.match(html, /Smart Home Control Centre/);
+  assert.match(html, /Hallway Ceiling Light/);
+  assert.match(html, /Turn off/);
+  assert.match(html, /Manual parent override active/);
+  assert.match(html, /Resume scheduled automation/);
+  assert.match(html, /Bedroom Night Plug/);
+  assert.match(html, /Device unreachable\./);
+  assert.match(html, /Command backoff active/);
+  assert.match(html, /Child arrival hallway lighting/);
+  assert.match(html, /Hallway Ceiling Light set to 85%\./);
+
+  const htmlWithHa = renderToStaticMarkup(
+    createElement(SmartHomeView, {
+      role: "ADMIN_PARENT",
+      overview: sampleOverview,
+      haIntegration: {
+        configured: true,
+        connection_status: "CONNECTED",
+        connected: true,
+        ws_active: true,
+        instance_url: "http://192.168.64.3:80",
+        ha_version: "2026.12.3",
+        location_name: "Home",
+        available_device_count: 3,
+        total_entity_count: 3,
+        discovered_entities: [],
+        relevant_sensors: [],
+        climates: [
+          {
+            entity_id: "climate.living_room_ac",
+            friendly_name: "PIANO_ROOM",
+            state: "heat",
+            hvac_action: "heating",
+            current_temperature: 22,
+            target_temperature: 21,
+            min_temp: 7,
+            max_temp: 35,
+            target_temp_step: 1,
+            temperature_unit: "°C",
+            hvac_modes: ["cool", "heat", "off"],
+            fan_mode: "Auto",
+            fan_modes: ["Auto", "Quiet"],
+            swing_mode: "3D",
+            swing_modes: ["Off", "3D"],
+            humidity_pct: 45,
+            outside_temperature: 9,
+            power_kw: 0.21,
+            energy_kwh_today: 1.6,
+            paired_power_switch_id: "switch.living_room_ac_power",
+            online: true,
+            allowlisted: true,
+            last_updated_utc: "2026-12-25T03:00:00Z",
+            room: "Piano Room",
+            source: "HOME_ASSISTANT",
+          },
+        ],
+        switches: [
+          {
+            entity_id: "switch.living_room_ac_power",
+            friendly_name: "PIANO_ROOM Power",
+            state: "on",
+            online: true,
+            device_class: null,
+            is_meross_candidate: false,
+            allowlisted: true,
+            power_kw: 0.21,
+            energy_kwh_today: 1.6,
+            last_updated_utc: "2026-12-25T03:00:00Z",
+            room: "Piano Room",
+            source: "HOME_ASSISTANT",
+          },
+        ],
+        rooms: [
+          {
+            room: "Piano Room",
+            climate_ids: ["climate.living_room_ac"],
+            switch_ids: ["switch.living_room_ac_power"],
+            light_ids: [],
+            sensor_ids: [],
+            temperature_c: 22,
+            humidity_pct: 45,
+            power_kw: 0.21,
+            energy_kwh_today: 1.6,
+          },
+        ],
+        environment: {
+          total_power_kw: 0.21,
+          total_energy_kwh_today: 1.6,
+          meross_signal_strength_pct: null,
+          weather_state: "rainy",
+          weather_temperature_c: 7.4,
+          weather_humidity_pct: 73,
+          backup_manager_state: "idle",
+        },
+        recent_events: [],
+        last_event_received: null,
+        last_successful_connection_utc: "2026-12-25T03:00:00Z",
+        last_sync_at_utc: "2026-12-25T03:00:00Z",
+        last_error_code: null,
+        last_error_detail: null,
+        reconnect_attempts: 0,
+        lock_monitoring_only: true,
+      },
+      busy: false,
+      onSyncDevices: async () => true,
+      onCommandDevice: async () => true,
+      onControlRoomLighting: async () => true,
+      onClearManualOverride: async () => true,
+      onUpdateDevicePermissions: async () => true,
+      onUpdateRoomPermissions: async () => true,
+      onToggleAutomationRule: async () => true,
+      onTriggerAutomation: async () => true,
+      onRegisterDevice: async () => true,
+      onAllowlistHaSwitch: async () => {},
+      onControlHaSwitch: async () => {},
+      onAllowlistHaEntity: async () => {},
+      onControlHaClimate: async () => {},
+      onControlHaLight: async () => {},
+      onControlHaCamera: async () => {},
+    }),
+  );
+  assert.match(htmlWithHa, /AC Units/);
+  assert.match(htmlWithHa, /Room: Piano Room/);
+  assert.match(htmlWithHa, /Set °C/);
+  assert.match(htmlWithHa, /Turn OFF/);
+  assert.match(htmlWithHa, /Details/);
+  assert.match(htmlWithHa, /0\.21 kW/);
+
+  const calls = [];
+  const fakeFetch = async (url, init = {}) => {
+    calls.push({ url, method: init.method ?? "GET", headers: init.headers ?? {}, body: init.body });
+    if (url.endsWith("/api/v1/auth/demo")) {
+      return new Response(
+        JSON.stringify({
+          authenticated: true,
+          account_id: "demo-acct-1",
+          username: "demo-parent",
+          role: "ADMIN_PARENT",
+          csrf_token: "csrf-sh-1",
+          step_up_valid: true,
+          totp_enabled: false,
+          totp_required: false,
+          totp_enrollment_pending: false,
+          caregiver_accounts_enabled: true,
+          is_demo: true,
+        }),
+        { status: 200 },
+      );
+    }
+    if (url.endsWith("/api/v1/smart-home/overview?sync=false")) {
+      return new Response(JSON.stringify(sampleOverview), { status: 200 });
+    }
+    return new Response(
+      JSON.stringify({
+        device: sampleOverview.devices[0],
+        room: "Hallway",
+        updated: [sampleOverview.devices[0]],
+        errors: [],
+        overview: sampleOverview,
+      }),
+      { status: 200 },
+    );
+  };
+
+  const client = new HomeguardParentApiClient(fakeFetch, "");
+  await client.startDemoSession();
+  await client.getSmartHomeOverview(false);
+  await client.commandSmartDevice("dev-hallway", { action: "set_brightness", brightness_pct: 60 });
+  await client.controlRoomLighting("Hallway", { action: "turn_off" });
+  await client.updateSmartAutomationRule("auto-child-arrival-hallway", { enabled: false });
+
+  assert.equal(calls[1].url, "/api/v1/smart-home/overview?sync=false");
+  assert.equal(calls[2].url, "/api/v1/smart-home/devices/dev-hallway/command");
+  assert.equal(calls[2].headers["X-CSRF-Token"], "csrf-sh-1");
+  assert.equal(calls[3].url, "/api/v1/smart-home/rooms/Hallway/lighting");
+  assert.equal(calls[3].headers["X-CSRF-Token"], "csrf-sh-1");
+  assert.equal(calls[4].method, "PUT");
+  assert.equal(calls[4].headers["X-CSRF-Token"], "csrf-sh-1");
+});
+
+test("ProductExperienceView renders embedded video walkthrough, 6 chapters, 7 hardware guides, & architecture loop", () => {
+  const html = renderToStaticMarkup(
+    createElement(ProductExperienceView, {
+      isAuthenticated: true,
+      busy: false,
+      onNavigateTab: () => {},
+    }),
+  );
+
+  assert.match(html, /EXPLORE HOMEGUARD AI/);
+  assert.match(
+    html,
+    /Discover how intelligent hardware, household intelligence and automation work together\./,
+  );
+  assert.match(html, /src="\/media\/homeguard-walkthrough\.mp4"/);
+  assert.match(html, /Play Walkthrough/);
+  assert.match(html, /Replay CHAPTER 01/);
+  assert.match(html, /Continue to Next Chapter/);
+
+  // All 6 chapters present
+  assert.equal(WALKTHROUGH_CHAPTERS.length, 6);
+  for (const ch of WALKTHROUGH_CHAPTERS) {
+    assert.ok(html.includes(ch.chapterNumber), `missing ${ch.chapterNumber}`);
+    assert.ok(html.includes(ch.title.replaceAll("&", "&amp;")), `missing ${ch.title}`);
+  }
+
+  // All 7 hardware categories present & 7 guide subsections rendered
+  assert.equal(HARDWARE_GUIDES.length, 7);
+  for (const hw of HARDWARE_GUIDES) {
+    assert.ok(html.includes(hw.label), `missing hardware tab ${hw.label}`);
+  }
+  assert.match(html, /1\. Required hardware/);
+  assert.match(html, /2\. Physical installation/);
+  assert.match(html, /3\. Network requirements/);
+  assert.match(html, /4\. Pairing procedure/);
+  assert.match(html, /5\. HOMEGUARD configuration/);
+  assert.match(html, /6\. Connection verification checklist/);
+  assert.match(html, /7\. Troubleshooting/);
+
+  // Architecture pipeline nodes present
+  assert.match(html, /Physical Devices/);
+  assert.match(html, /Home Assistant \/ Integration Gateway/);
+  assert.match(html, /HOMEGUARD Backend/);
+  assert.match(html, /Intelligence Engine/);
+  assert.match(html, /Automation Execution/);
+  assert.match(html, /Physical Devices \(Closed Loop\)/);
+
+  // Sub-navigation entries
+  for (const label of [
+    "Product Overview",
+    "Watch Walkthrough",
+    "Hardware Integration",
+    "Smart Home Capabilities",
+    "Architecture",
+    "Security &amp; Privacy",
+  ]) {
+    assert.ok(html.includes(label), `missing subnav ${label}`);
+  }
+
+  // Pre-login SignInView entry point exposes Product Experience alongside Try Demo
+  const signInHtml = renderToStaticMarkup(
+    createElement(SignInView, {
+      busy: false,
+      error: null,
+      devAvailable: true,
+      onLogin: () => {},
+      onStartDemo: () => {},
+      onOpenProductExperience: () => {},
+    }),
+  );
+  assert.match(signInHtml, /Product Experience/);
+});
+
+test("Browserslist resolves project-local .browserslistrc and vite config sets BROWSERSLIST_ROOT_PATH", async () => {
+  const { createRequire } = await import("node:module");
+  const { existsSync } = await import("node:fs");
+  const { dirname, resolve } = await import("node:path");
+  const { fileURLToPath } = await import("node:url");
+
+  const here = dirname(fileURLToPath(import.meta.url));
+  const frontendRoot = resolve(here, "..");
+  const rcPath = resolve(frontendRoot, ".browserslistrc");
+  assert.equal(existsSync(rcPath), true);
+
+  const viteCfg = readFileSync(resolve(frontendRoot, "vite.config.ts"), "utf8");
+  assert.match(viteCfg, /BROWSERSLIST_ROOT_PATH/);
+
+  const req = createRequire(resolve(frontendRoot, "package.json"));
+  const browserslist = req("browserslist");
+  assert.equal(browserslist.findConfigFile(resolve(frontendRoot, "src")), rcPath);
+  const targets = browserslist(undefined, { path: resolve(frontendRoot, "src") });
+  assert.ok(Array.isArray(targets) && targets.length > 0);
+});
+
+test("HomeAssistantSection renders VM status, entities, sensors, & lifecycle controls", async () => {
+  const html = renderToStaticMarkup(
+    createElement(HomeAssistantSection, {
+      role: "ADMIN_PARENT",
+      haIntegration: {
+        configured: true,
+        connection_status: "CONNECTED",
+        connected: true,
+        ws_active: true,
+        instance_url: "http://192.168.64.3:80",
+        ha_version: "2026.12.3",
+        location_name: "Home VM",
+        available_device_count: 3,
+        total_entity_count: 4,
+        discovered_entities: [
+          {
+            entity_id: "binary_sensor.front_door_contact",
+            domain: "binary_sensor",
+            category: "DOOR",
+            friendly_name: "Front Door",
+            state: "off",
+            available: true,
+            device_class: "door",
+            unit_of_measurement: null,
+            last_updated_utc: "2026-12-24T02:10:00Z",
+          },
+          {
+            entity_id: "binary_sensor.hallway_motion",
+            domain: "binary_sensor",
+            category: "MOTION",
+            friendly_name: "Hallway Motion",
+            state: "on",
+            available: true,
+            device_class: "motion",
+            unit_of_measurement: null,
+            last_updated_utc: "2026-12-24T02:10:05Z",
+          },
+        ],
+        relevant_sensors: [
+          {
+            entity_id: "binary_sensor.front_door_contact",
+            domain: "binary_sensor",
+            category: "DOOR",
+            friendly_name: "Front Door",
+            state: "off",
+            available: true,
+            device_class: "door",
+            unit_of_measurement: null,
+            last_updated_utc: "2026-12-24T02:10:00Z",
+          },
+          {
+            entity_id: "binary_sensor.hallway_motion",
+            domain: "binary_sensor",
+            category: "MOTION",
+            friendly_name: "Hallway Motion",
+            state: "on",
+            available: true,
+            device_class: "motion",
+            unit_of_measurement: null,
+            last_updated_utc: "2026-12-24T02:10:05Z",
+          },
+        ],
+        switches: [
+          {
+            entity_id: "switch.living_room_living_room_lamp_0",
+            friendly_name: "Living room lamp 0",
+            state: "on",
+            online: true,
+            device_class: "outlet",
+            is_meross_candidate: true,
+            allowlisted: true,
+            last_updated_utc: "2026-12-24T02:10:00Z",
+          },
+        ],
+        climates: [
+          {
+            entity_id: "climate.living_room_ac",
+            friendly_name: "PIANO_ROOM",
+            state: "heat",
+            hvac_action: "heating",
+            current_temperature: 21,
+            target_temperature: 20,
+            min_temp: 7,
+            max_temp: 35,
+            target_temp_step: 1,
+            temperature_unit: "°C",
+            hvac_modes: ["fan_only", "dry", "cool", "heat", "heat_cool", "off"],
+            fan_mode: "1",
+            fan_modes: ["Auto", "Quiet", "1", "2"],
+            swing_mode: "3D",
+            swing_modes: ["Off", "3D"],
+            humidity_pct: 30,
+            outside_temperature: 9.5,
+            power_kw: 0.21,
+            energy_kwh_today: 2.2,
+            paired_power_switch_id: "switch.living_room_ac_power",
+            online: true,
+            allowlisted: true,
+            last_updated_utc: "2026-12-24T02:10:00Z",
+            source: "HOME_ASSISTANT",
+          },
+        ],
+        lights: [
+          {
+            entity_id: "light.living_room_living_room_lamp_dnd",
+            friendly_name: "Living room lamp Dnd",
+            state: "on",
+            online: true,
+            brightness_pct: null,
+            color_mode: "onoff",
+            supported_color_modes: ["onoff"],
+            allowlisted: false,
+            last_updated_utc: "2026-12-24T02:10:00Z",
+            room: "Living Room",
+            supports_brightness: false,
+            supports_color_temp: false,
+            supports_color: false,
+            source: "HOME_ASSISTANT",
+          },
+          {
+            entity_id: "light.hall_ceiling_rgb",
+            friendly_name: "Hallway Ceiling Light",
+            state: "on",
+            online: true,
+            brightness_pct: 75,
+            color_mode: "rgb",
+            supported_color_modes: ["color_temp", "rgb"],
+            allowlisted: true,
+            last_updated_utc: "2026-12-24T02:10:00Z",
+            room: "Hallway",
+            supports_brightness: true,
+            supports_color_temp: true,
+            supports_color: true,
+            min_color_temp_kelvin: 2200,
+            max_color_temp_kelvin: 6000,
+            color_temp_kelvin: 3500,
+            rgb_color: [255, 200, 120],
+            source: "HOME_ASSISTANT",
+          },
+        ],
+        weather: {
+          entity_id: "weather.home",
+          friendly_name: "Home",
+          state: "partlycloudy",
+          temperature: 7.4,
+          temperature_unit: "°C",
+          humidity_pct: 73,
+          pressure: 1024,
+          pressure_unit: "hPa",
+          wind_speed: 9,
+          wind_speed_unit: "km/h",
+          wind_bearing: 76,
+          uv_index: 0,
+          cloud_coverage: 25,
+          dew_point: 2.8,
+          attribution: "met.no",
+          supported_features: 3,
+          supports_daily_forecast: true,
+          supports_hourly_forecast: true,
+          daily_forecast: [
+            { datetime: "2026-12-25T03:00:00+00:00", condition: "rainy", templow: 4, temperature: 7.1 },
+          ],
+          hourly_forecast: [],
+          online: true,
+          last_updated_utc: "2026-12-24T02:10:00Z",
+        },
+        rooms: [
+          {
+            room: "Living Room",
+            climate_ids: [],
+            switch_ids: ["switch.living_room_living_room_lamp_0"],
+            light_ids: ["light.living_room_living_room_lamp_dnd"],
+            sensor_ids: [],
+            temperature_c: null,
+            humidity_pct: null,
+            power_kw: null,
+            energy_kwh_today: null,
+          },
+          {
+            room: "Piano Room",
+            climate_ids: ["climate.living_room_ac"],
+            switch_ids: [],
+            light_ids: [],
+            sensor_ids: [],
+            temperature_c: 21,
+            humidity_pct: 30,
+            power_kw: 0.21,
+            energy_kwh_today: 2.2,
+          },
+          {
+            room: "Hallway",
+            climate_ids: [],
+            switch_ids: [],
+            light_ids: ["light.hall_ceiling_rgb"],
+            sensor_ids: [],
+            temperature_c: null,
+            humidity_pct: null,
+            power_kw: null,
+            energy_kwh_today: null,
+          },
+        ],
+        environment: {
+          total_power_kw: 0.56,
+          total_energy_kwh_today: 6.3,
+          meross_signal_strength_pct: 100,
+          weather_state: "partlycloudy",
+          weather_temperature_c: 7.4,
+          weather_humidity_pct: 73,
+          backup_manager_state: "idle",
+        },
+        meross_entity_id: "switch.living_room_living_room_lamp_0",
+        allowed_switch_entity_ids: ["switch.living_room_living_room_lamp_0"],
+        allowed_entity_ids: [
+          "switch.living_room_living_room_lamp_0",
+          "climate.living_room_ac",
+          "light.hall_ceiling_rgb",
+        ],
+        recent_events: [
+          {
+            id: "ctx-1",
+            dedup_key: "k-1",
+            event_type: "HA_MOTION_DETECTED",
+            entity_id: "binary_sensor.hallway_motion",
+            domain: "binary_sensor",
+            category: "MOTION",
+            friendly_name: "Hallway Motion",
+            previous_state: "off",
+            current_state: "on",
+            available: true,
+            occurred_at_utc: "2026-12-24T02:10:05Z",
+            source: "HOME_ASSISTANT_WS",
+            monitoring_only: true,
+          },
+        ],
+        last_event_received: {
+          id: "ctx-1",
+          dedup_key: "k-1",
+          event_type: "HA_MOTION_DETECTED",
+          entity_id: "binary_sensor.hallway_motion",
+          domain: "binary_sensor",
+          category: "MOTION",
+          friendly_name: "Hallway Motion",
+          previous_state: "off",
+          current_state: "on",
+          available: true,
+          occurred_at_utc: "2026-12-24T02:10:05Z",
+          source: "HOME_ASSISTANT_WS",
+          monitoring_only: true,
+        },
+        last_successful_connection_utc: "2026-12-24T02:10:00Z",
+        last_sync_at_utc: "2026-12-24T02:10:00Z",
+        last_error_code: null,
+        last_error_detail: null,
+        reconnect_attempts: 0,
+        lock_monitoring_only: true,
+      },
+      busy: false,
+      onConnect: () => {},
+      onTestConnection: () => {},
+      onSyncEntities: () => {},
+      onDisconnect: () => {},
+      onAllowlistSwitch: () => {},
+      onControlSwitch: () => {},
+      onAllowlistEntity: () => {},
+      onControlClimate: () => {},
+      onControlLight: () => {},
+    }),
+  );
+
+  assert.match(html, /http:\/\/192\.168\.64\.3:80/);
+  assert.match(html, /WebSocket Live/);
+  assert.match(html, /3 of 4 discovered entities/);
+  assert.match(html, /HA_MOTION_DETECTED/);
+  assert.match(html, /Test connection/);
+  assert.match(html, /Synchronize entities/);
+  assert.match(html, /Physical Smart Switches/);
+  assert.match(html, /Living room lamp 0/);
+  assert.match(html, /Meross Outlet/);
+  assert.match(html, /Turn OFF/);
+  assert.match(html, /Room: Piano Room/);
+  assert.match(html, /PIANO_ROOM/);
+  assert.match(html, /Set °C/);
+  assert.match(html, /All Categories/);
+  assert.match(html, /0\.56 kW/);
+  assert.match(html, /6\.30 kWh/);
+  assert.match(html, /12-25: rainy/);
+  assert.match(html, /Living room lamp Dnd/);
+  assert.match(html, /Set Color/);
+  assert.doesNotMatch(html, /Entry Porch Camera|RoboVac|camera\.entry_porch_cam/i);
+
+  const calls = [];
+  const client = new HomeguardParentApiClient(
+    async (input, init) => {
+      calls.push({
+        url: String(input),
+        method: init?.method ?? "GET",
+        csrf: new Headers(init?.headers).get("X-CSRF-Token"),
+      });
+      return new Response(JSON.stringify({ ok: true }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    },
+    "http://127.0.0.1:8443",
+  );
+  client.setCsrfToken("csrf-ha");
+  await client.getHomeAssistantStatus();
+  await client.getHomeAssistantEvents();
+  await client.testHomeAssistantConnection();
+  await client.connectHomeAssistant();
+  await client.syncHomeAssistantEntities();
+  await client.disconnectHomeAssistant();
+  await client.listHomeAssistantSwitches(true);
+  await client.allowlistHomeAssistantSwitch("switch.living_room_living_room_lamp_0", true);
+  await client.controlHomeAssistantSwitch("switch.living_room_living_room_lamp_0", "toggle");
+  await client.allowlistHomeAssistantEntity("climate.living_room_ac", true);
+  await client.controlHomeAssistantClimate("climate.living_room_ac", {
+    action: "set_temperature",
+    temperature: 22,
+  });
+  await client.controlHomeAssistantLight("light.hall_ceiling_rgb", {
+    action: "turn_on",
+    brightness_pct: 60,
+    color_temp_kelvin: 3000,
+    rgb_color: [100, 150, 255],
+  });
+
+  assert.match(calls[0].url, /\/api\/integrations\/home-assistant\/status$/);
+  assert.match(calls[1].url, /\/api\/integrations\/home-assistant\/events$/);
+  assert.equal(calls[2].csrf, "csrf-ha");
+  assert.match(calls[2].url, /\/api\/integrations\/home-assistant\/test$/);
+  assert.match(calls[3].url, /\/api\/integrations\/home-assistant\/connect$/);
+  assert.match(calls[4].url, /\/api\/integrations\/home-assistant\/sync$/);
+  assert.match(calls[5].url, /\/api\/integrations\/home-assistant\/disconnect$/);
+  assert.match(calls[6].url, /\/api\/integrations\/home-assistant\/switches\?sync=true$/);
+  assert.equal(calls[7].csrf, "csrf-ha");
+  assert.equal(calls[8].csrf, "csrf-ha");
+  assert.match(calls[8].url, /\/switches\/switch\.living_room_living_room_lamp_0\/control$/);
+  assert.equal(calls[9].csrf, "csrf-ha");
+  assert.match(calls[9].url, /\/entities\/climate\.living_room_ac\/allowlist$/);
+  assert.equal(calls[10].csrf, "csrf-ha");
+  assert.match(calls[10].url, /\/climate\/climate\.living_room_ac\/control$/);
+  assert.equal(calls[11].csrf, "csrf-ha");
+  assert.match(calls[11].url, /\/lights\/light\.hall_ceiling_rgb\/control$/);
+});
+
+test("IntelligenceHubView renders all sections and API client sends CSRF hub requests", async () => {
+  const html = renderToStaticMarkup(
+    createElement(IntelligenceHubView, {
+      role: "ADMIN_PARENT",
+      gmailStatus: {
+        oauth_configured: true,
+        required_scope: "https://www.googleapis.com/auth/gmail.readonly",
+        redirect_uri: "http://127.0.0.1:5173/api/integrations/gmail/callback",
+        setup_requirements: [],
+        status: "CONNECTED",
+        granted_scope: "https://www.googleapis.com/auth/gmail.readonly",
+        token_expires_at_utc: "2026-12-24T12:00:00Z",
+        account_hint: "guardhome76@gmail.com",
+        last_sync_at_utc: "2026-12-24T04:00:00Z",
+        last_sync_status: "history_incremental_1_processed",
+        last_error_code: null,
+        authorize_trusted_content_retrieval: true,
+        content_retrieval_note: "Trusted-sender in-memory body extraction authorized",
+      },
+      overview: {
+        generated_at_utc: "2026-12-24T04:00:00Z",
+        timezone_name: "Asia/Tokyo",
+        local_date: "2026-12-24",
+        counts: {
+          upcoming_birthdays: 1,
+          upcoming_deadlines: 2,
+          upcoming_appointments: 1,
+          overdue_tasks: 1,
+          pending_confirmations: 1,
+          conflicts: 1,
+          gmail_extractions: 1,
+        },
+        briefing: {
+          greeting: "GOOD MORNING!",
+          generated_at_utc: "2026-12-24T04:00:00Z",
+          local_date: "2026-12-24",
+          timezone_name: "Asia/Tokyo",
+          upcoming_deadlines_count: 2,
+          appointments_tomorrow_count: 1,
+          birthdays_soon_count: 1,
+          pending_confirmations_count: 1,
+          overdue_tasks_count: 1,
+          highlights: ["2 upcoming deadline(s).", "1 birthday(s) soon."],
+          priority_insight: "Two deadlines share 2026-12-27; complete the earlier one today.",
+          recommendations: ["Two deadlines share 2026-12-27; complete the earlier one today."],
+        },
+        coming_up: [
+          {
+            id: "ext-1",
+            source_type: "GMAIL",
+            source_reference: "gmail:m-1",
+            record_type: "DEADLINE",
+            title: "Science Project Due",
+            description: "Submit solar system project",
+            event_date_local: "2026-12-27",
+            event_time_local: "16:00",
+            days_remaining: 3,
+            priority: "HIGH",
+            verification_status: "CONFIRMED",
+            confirmed: true,
+          },
+        ],
+        deadlines: [
+          {
+            id: "ext-1",
+            source_type: "GMAIL",
+            source_reference: "gmail:m-1",
+            record_type: "DEADLINE",
+            title: "Science Project Due",
+            description: "Submit solar system project",
+            deadline_local: "2026-12-27",
+            event_time_local: "16:00",
+            days_remaining: 3,
+            bucket: "DUE_THIS_WEEK",
+            priority: "HIGH",
+            verification_status: "CONFIRMED",
+            confirmed: true,
+          },
+        ],
+        conflicts: [
+          {
+            date_local: "2026-12-27",
+            severity: "WARN",
+            item_ids: ["ext-1", "ext-2"],
+            item_titles: ["Science Project Due", "Tuition Payment"],
+            reason: "2 deadlines share 2026-12-27.",
+            recommendation: "Complete Science Project Due earlier.",
+          },
+        ],
+        birthdays: [
+          {
+            id: "b-1",
+            title: "Mother's Birthday",
+            person_label: "Mother",
+            date_mm_dd: "12-28",
+            next_occurrence_local: "2026-12-28",
+            days_remaining: 4,
+            is_today: false,
+            is_this_week: true,
+            is_this_month: true,
+            recurring_annual: true,
+            confirmed: true,
+            source_type: "HOUSEHOLD",
+            source_reference: "household:b-1",
+            preparation_suggestion:
+              "Mother's birthday is in 4 days. Would you like to create a preparation reminder?",
+          },
+        ],
+        pending_confirmations: [
+          {
+            id: "ext-2",
+            dedup_fingerprint: "fp-2",
+            source_type: "GMAIL",
+            source_reference: "gmail:m-2",
+            gmail_message_id: "m-2",
+            sender: "school@oakwood.edu",
+            sender_verified: true,
+            title: "Field Trip Form",
+            description: "Due next Friday",
+            record_type: "DEADLINE",
+            event_category: "DEADLINE",
+            event_date_local: "2027-01-01",
+            event_time_local: null,
+            deadline_local: "2027-01-01",
+            date_uncertain: true,
+            ambiguity_reason: "Relative weekday 'next Friday' resolved using message timestamp.",
+            priority: "HIGH",
+            confidence: 0.85,
+            verification_status: "PENDING_CONFIRMATION",
+            converted_target_type: null,
+            converted_target_id: null,
+            created_at_utc: "2026-12-24T04:00:00Z",
+            updated_at_utc: "2026-12-24T04:00:00Z",
+            reviewed_at_utc: null,
+          },
+        ],
+        gmail_extractions: [],
+        confirmed_items: [],
+        household_context: { connected: true, connection_status: "CONNECTED", available_device_count: 3 },
+        reminder_preferences: {
+          account_id: "acct-1",
+          deadline_lead_hours: 24,
+          birthday_lead_days: 7,
+          appointment_lead_hours: 12,
+          overdue_alerts_enabled: true,
+          birthday_prep_suggestions_enabled: true,
+          email_notifications_enabled: false,
+          quiet_hours_start_hhmm: "21:30",
+          quiet_hours_end_hhmm: "07:00",
+          updated_at_utc: "2026-12-24T04:00:00Z",
+        },
+        active_reminders: [],
+      },
+      busy: false,
+      onRefresh: () => {},
+      onSyncGmail: () => {},
+      onApproveCandidate: () => {},
+      onRejectCandidate: () => {},
+      onEditItem: async () => true,
+      onSaveReminderPreferences: async () => true,
+      onEvaluateReminders: () => {},
+    }),
+  );
+
+  assert.match(html, /Unified Intelligence Hub/);
+  assert.match(html, /GOOD MORNING!/);
+  assert.match(html, /Science Project Due/);
+  assert.match(html, /Mother/);
+  assert.match(html, /Field Trip Form/);
+  assert.match(html, /Approve to Calendar/);
+  assert.match(html, /Convert to Task/);
+
+  const calls = [];
+  const client = new HomeguardParentApiClient(
+    async (input, init) => {
+      calls.push({
+        url: String(input),
+        method: init?.method ?? "GET",
+        csrf: new Headers(init?.headers).get("X-CSRF-Token"),
+      });
+      return new Response(JSON.stringify({ ok: true }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    },
+    "http://127.0.0.1:8443",
+  );
+  client.setCsrfToken("csrf-hub");
+  await client.getIntelligenceHubOverview();
+  await client.approveIntelligenceCandidate("ext-2", "TASK");
+  await client.rejectIntelligenceCandidate("ext-3");
+  await client.editIntelligenceItem("ext-2", { deadline_local: "2027-01-02" });
+  await client.updateHubReminderPreferences({ birthday_lead_days: 10 });
+  await client.evaluateHubReminders({ dispatch_email: false });
+  await client.syncGmailMessages(true);
+
+  assert.match(calls[0].url, /\/api\/v1\/intelligence-hub\/overview$/);
+  assert.equal(calls[1].csrf, "csrf-hub");
+  assert.match(calls[1].url, /\/api\/v1\/intelligence-hub\/candidates\/ext-2\/approve$/);
+  assert.match(calls[2].url, /\/api\/v1\/intelligence-hub\/candidates\/ext-3\/reject$/);
+  assert.equal(calls[3].method, "PATCH");
+  assert.equal(calls[4].method, "PUT");
+  assert.match(calls[5].url, /\/api\/v1\/intelligence-hub\/reminders\/evaluate$/);
+  assert.match(calls[6].url, /\/api\/integrations\/gmail\/sync\?retrieve_trusted_content=true$/);
+});
+
+test("IntelligenceHubView displays step-up guard, confirmed Household Calendar, and full date in FamilyView", () => {
+  const stepUpLockedHtml = renderToStaticMarkup(
+    createElement(IntelligenceHubView, {
+      role: "ADMIN_PARENT",
+      stepUpValid: false,
+      totpEnabled: true,
+      gmailStatus: null,
+      householdCalendar: [
+        {
+          id: "date-test-003",
+          household_id: "household-primary",
+          title: "HOMEGUARD TEST 003 — Deadline",
+          date_mm_dd: "12-28",
+          full_date_local: "2026-12-28",
+          category: "FAMILY_EVENT",
+          member_id: null,
+          visibility_scope: "HOUSEHOLD_SHARED",
+          created_at_utc: "2026-12-24T04:00:00Z",
+        },
+      ],
+      overview: {
+        generated_at_utc: "2026-12-24T04:00:00Z",
+        timezone_name: "Asia/Tokyo",
+        local_date: "2026-12-24",
+        counts: {
+          upcoming_birthdays: 0,
+          upcoming_deadlines: 1,
+          upcoming_appointments: 0,
+          overdue_tasks: 0,
+          pending_confirmations: 1,
+          conflicts: 0,
+          gmail_extractions: 1,
+        },
+        briefing: {
+          greeting: "GOOD MORNING!",
+          generated_at_utc: "2026-12-24T04:00:00Z",
+          local_date: "2026-12-24",
+          timezone_name: "Asia/Tokyo",
+          upcoming_deadlines_count: 1,
+          appointments_tomorrow_count: 0,
+          birthdays_soon_count: 0,
+          pending_confirmations_count: 1,
+          overdue_tasks_count: 0,
+          highlights: ["1 upcoming deadline(s)."],
+          priority_insight: "Review pending deadline.",
+          recommendations: [],
+        },
+        coming_up: [],
+        deadlines: [],
+        conflicts: [],
+        birthdays: [],
+        pending_confirmations: [
+          {
+            id: "intel-dd29d0846bf4",
+            dedup_fingerprint: "fp-test-003",
+            source_type: "GMAIL",
+            source_reference: "gmail:test-003",
+            gmail_message_id: "test-003",
+            sender: "kusoumya2006@gmail.com",
+            sender_verified: true,
+            title: "HOMEGUARD TEST 003 — Deadline",
+            description: "Deadline candidate",
+            record_type: "DEADLINE",
+            event_category: "DEADLINE",
+            event_date_local: "2026-12-28",
+            event_time_local: null,
+            deadline_local: "2026-12-28",
+            date_uncertain: false,
+            ambiguity_reason: null,
+            priority: "HIGH",
+            confidence: 0.9,
+            verification_status: "PENDING_CONFIRMATION",
+            converted_target_type: null,
+            converted_target_id: null,
+            created_at_utc: "2026-12-24T04:00:00Z",
+            updated_at_utc: "2026-12-24T04:00:00Z",
+            reviewed_at_utc: null,
+          },
+        ],
+        gmail_extractions: [],
+        confirmed_items: [],
+        household_context: {},
+        reminder_preferences: null,
+        active_reminders: [],
+      },
+      busy: false,
+      onRefresh: () => {},
+      onSyncGmail: () => {},
+      onApproveCandidate: () => {},
+      onRejectCandidate: () => {},
+      onEditItem: async () => true,
+      onSaveReminderPreferences: async () => true,
+      onEvaluateReminders: () => {},
+      onStepUp: () => {},
+    }),
+  );
+
+  assert.match(stepUpLockedHtml, /Step-Up Required/);
+  assert.match(stepUpLockedHtml, /Verify Parent Identity/);
+  assert.match(stepUpLockedHtml, /disabled=""[^>]*>Approve to Calendar/);
+  assert.match(stepUpLockedHtml, /Household Calendar \(1\)/);
+  assert.match(stepUpLockedHtml, /HOMEGUARD TEST 003 — Deadline/);
+  assert.match(stepUpLockedHtml, /2026-12-28/);
+
+  const familyHtml = renderToStaticMarkup(
+    createElement(FamilyView, {
+      role: "ADMIN_PARENT",
+      busy: false,
+      overview: {
+        household: {
+          id: "household-primary",
+          name: "Primary Household",
+          locale: "en-US",
+          timezone_name: "Asia/Tokyo",
+          created_at_utc: "2026-12-24T00:00:00Z",
+          updated_at_utc: "2026-12-24T00:00:00Z",
+        },
+        members: [],
+        announcements: [],
+        important_dates: [
+          {
+            id: "date-test-003",
+            household_id: "household-primary",
+            title: "HOMEGUARD TEST 003 — Deadline",
+            date_mm_dd: "12-28",
+            full_date_local: "2026-12-28",
+            category: "FAMILY_EVENT",
+            member_id: null,
+            visibility_scope: "HOUSEHOLD_SHARED",
+            created_at_utc: "2026-12-24T04:00:00Z",
+          },
+        ],
+        chores: [],
+        chore_history: [],
+        resources: [],
+        memories: [],
+        maintenance: [],
+      },
+      onAddMember: () => {},
+      onUpdateMember: () => {},
+      onCreateAnnouncement: () => {},
+      onCreateImportantDate: () => {},
+      onCreateChore: () => {},
+      onUpdateChore: () => {},
+      onDeleteChore: () => {},
+      onVerifyChore: () => {},
+      onDeleteImportantDate: undefined,
+    }),
+  );
+  assert.match(familyHtml, /HOMEGUARD TEST 003 — Deadline/);
+  assert.match(familyHtml, /2026-12-28 \(12-28\)/);
+});
+
+test("LifePlannerView renders YOUR UPCOMING, timeline groups, Kids Tasks colour space, and CSRF API methods", async () => {
+  const html = renderToStaticMarkup(
+    createElement(LifePlannerView, {
+      role: "ADMIN_PARENT",
+      stepUpValid: true,
+      totpEnabled: false,
+      gmailStatus: null,
+      overview: {
+        generated_at_utc: "2026-12-24T04:00:00Z",
+        timezone_name: "Asia/Tokyo",
+        local_date: "2026-12-24",
+        counts: {
+          pending_tasks: 2,
+          upcoming_deadlines: 1,
+          birthdays: 1,
+          appointments: 1,
+          overdue_items: 1,
+          upcoming_events: 1,
+          kids_pending_tasks: 1,
+          kids_completed_tasks: 1,
+          parent_pending_review: 1,
+          completed_items: 1,
+        },
+        timeline_groups: {
+          OVERDUE: [
+            {
+              id: "task:t-over",
+              entity_kind: "CHORE",
+              entity_id: "t-over",
+              title: "Pay electric bill",
+              description: "Due yesterday",
+              event_date_local: "2026-12-23",
+              event_time_local: null,
+              location: null,
+              category: "TASK",
+              sub_category: "FINANCE",
+              task_audience: "ADULT",
+              assigned_member_name: "Parent",
+              days_remaining: -1,
+              horizon_group: "OVERDUE",
+              priority: "HIGH",
+              source_type: "MANUAL",
+              source_reference: "chore:t-over",
+              approval_status: "CONFIRMED",
+              completion_status: "PENDING",
+              verification_status: "UNVERIFIED",
+              date_uncertain: false,
+              ambiguity_reason: null,
+            },
+          ],
+          TODAY: [],
+          TOMORROW: [
+            {
+              id: "date:d-1",
+              entity_kind: "IMPORTANT_DATE",
+              entity_id: "d-1",
+              title: "Submit final project report",
+              description: "Deadline from school",
+              event_date_local: "2026-12-25",
+              event_time_local: "17:00",
+              location: null,
+              category: "DEADLINE",
+              sub_category: "FAMILY_EVENT",
+              task_audience: null,
+              assigned_member_name: null,
+              days_remaining: 1,
+              horizon_group: "TOMORROW",
+              priority: "HIGH",
+              source_type: "GMAIL",
+              source_reference: "gmail:m1",
+              approval_status: "CONFIRMED",
+              completion_status: "PENDING",
+              verification_status: "CONFIRMED",
+              date_uncertain: false,
+              ambiguity_reason: null,
+            },
+          ],
+          THIS_WEEK: [],
+          NEXT_WEEK: [],
+          LATER: [],
+          UNCERTAIN: [],
+        },
+        timeline: [],
+        tasks: [],
+        kids_tasks: [
+          {
+            id: "k-1",
+            household_id: "household-primary",
+            title: "Read chapter 3",
+            assigned_member_id: null,
+            assigned_member_name: "Mia",
+            recurrence: "DAILY",
+            weekday: "UNSCHEDULED",
+            age_appropriate_note: "Fun book!",
+            due_date_local: "2026-12-24",
+            status: "PENDING",
+            reminder_count: 0,
+            max_reminders: 3,
+            completed_at_utc: null,
+            completed_by: null,
+            created_at_utc: "2026-12-24T00:00:00Z",
+            category: "READING",
+            task_audience: "KID",
+          },
+        ],
+        completed_tasks: [],
+        deadlines: [],
+        deadline_conflicts: [],
+        appointments: [],
+        appointment_conflicts: [],
+        birthdays: [],
+        events: [],
+        parent_review: [],
+        gmail_extractions: [],
+        active_reminders: [],
+        reminder_preferences: null,
+      },
+      busy: false,
+      onRefresh: () => {},
+      onSyncGmail: () => {},
+      onCreateTask: async () => true,
+      onUpdateTask: async () => true,
+      onDeleteTask: () => {},
+      onCompleteTask: () => {},
+      onReopenTask: () => {},
+      onCreateDate: async () => true,
+      onUpdateDate: async () => true,
+      onDeleteDate: () => {},
+      onApproveCandidate: () => {},
+      onRejectCandidate: () => {},
+      onEditCandidate: async () => true,
+      onSaveReminderPreferences: async () => true,
+      onEvaluateReminders: () => {},
+      onStepUp: () => {},
+    }),
+  );
+
+  assert.match(html, /YOUR UPCOMING/);
+  assert.match(html, /Everything important, organised in one place/);
+  assert.match(html, /Pending Tasks/);
+  assert.match(html, /Upcoming Deadlines/);
+  assert.match(html, /Overdue Items/);
+  assert.match(html, /DECEMBER 25/);
+  assert.match(html, /Submit final project report/);
+  assert.match(html, /Kids Tasks \(1\)/);
+
+  const kidsHtml = renderToStaticMarkup(
+    createElement(LifePlannerView, {
+      role: "CAREGIVER",
+      initialSection: "kids",
+      gmailStatus: null,
+      overview: {
+        generated_at_utc: "2026-12-24T04:00:00Z",
+        timezone_name: "Asia/Tokyo",
+        local_date: "2026-12-24",
+        counts: {
+          pending_tasks: 1,
+          upcoming_deadlines: 0,
+          birthdays: 0,
+          appointments: 0,
+          overdue_items: 0,
+          upcoming_events: 0,
+          kids_pending_tasks: 1,
+          kids_completed_tasks: 1,
+          parent_pending_review: 0,
+          completed_items: 1,
+        },
+        timeline_groups: {
+          OVERDUE: [],
+          TODAY: [],
+          TOMORROW: [],
+          THIS_WEEK: [],
+          NEXT_WEEK: [],
+          LATER: [],
+          UNCERTAIN: [],
+        },
+        timeline: [],
+        tasks: [],
+        kids_tasks: [
+          {
+            id: "k-read",
+            household_id: "household-primary",
+            title: "Read chapter 3",
+            assigned_member_id: null,
+            assigned_member_name: "Mia",
+            recurrence: "DAILY",
+            weekday: "UNSCHEDULED",
+            age_appropriate_note: "Fun book!",
+            due_date_local: "2026-12-24",
+            status: "PENDING",
+            reminder_count: 0,
+            max_reminders: 3,
+            completed_at_utc: null,
+            completed_by: null,
+            created_at_utc: "2026-12-24T00:00:00Z",
+            category: "READING",
+            task_audience: "KID",
+          },
+          {
+            id: "k-hw",
+            household_id: "household-primary",
+            title: "Finish math worksheet",
+            assigned_member_id: null,
+            assigned_member_name: "Mia",
+            recurrence: "DAILY",
+            weekday: "UNSCHEDULED",
+            age_appropriate_note: null,
+            due_date_local: "2026-12-24",
+            status: "COMPLETED",
+            reminder_count: 0,
+            max_reminders: 3,
+            completed_at_utc: "2026-12-24T03:00:00Z",
+            completed_by: "cg-1",
+            created_at_utc: "2026-12-24T00:00:00Z",
+            category: "HOMEWORK",
+            task_audience: "KID",
+            verification_status: "CHILD_REPORTED",
+          },
+        ],
+        completed_tasks: [],
+        deadlines: [],
+        deadline_conflicts: [],
+        appointments: [],
+        appointment_conflicts: [],
+        birthdays: [],
+        events: [],
+        parent_review: [],
+        gmail_extractions: [],
+        active_reminders: [],
+        reminder_preferences: null,
+      },
+      busy: false,
+      onRefresh: () => {},
+      onSyncGmail: () => {},
+      onCreateTask: async () => true,
+      onUpdateTask: async () => true,
+      onDeleteTask: () => {},
+      onCompleteTask: () => {},
+      onReopenTask: () => {},
+      onCreateDate: async () => true,
+      onUpdateDate: async () => true,
+      onDeleteDate: () => {},
+      onApproveCandidate: () => {},
+      onRejectCandidate: () => {},
+      onEditCandidate: async () => true,
+      onSaveReminderPreferences: async () => true,
+      onEvaluateReminders: () => {},
+    }),
+  );
+
+  assert.match(kidsHtml, /hg-kids-zone/);
+  assert.match(kidsHtml, /My Fun Tasks Today/);
+  assert.match(kidsHtml, /hg-kid-card-blue/);
+  assert.match(kidsHtml, /hg-kid-card-yellow/);
+  assert.match(kidsHtml, /Progress: 1 of 2 missions checked!/);
+  assert.doesNotMatch(kidsHtml, /Parent Verify/);
+
+  const calls = [];
+  const client = new HomeguardParentApiClient(
+    async (input, init) => {
+      calls.push({
+        url: String(input),
+        method: init?.method ?? "GET",
+        csrf: new Headers(init?.headers).get("X-CSRF-Token"),
+      });
+      return new Response(JSON.stringify({ ok: true }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    },
+    "http://127.0.0.1:8443",
+  );
+  client.setCsrfToken("csrf-lp");
+  await client.getLifePlannerOverview();
+  await client.createPlannerTask({ title: "Homework", task_audience: "KID", category: "HOMEWORK" });
+  await client.updatePlannerTask("c-1", { priority: "HIGH" });
+  await client.completePlannerTask("c-1", "CHILD_REPORTED");
+  await client.reopenPlannerTask("c-1");
+  await client.deletePlannerTask("c-1");
+  await client.createPlannerDate({ title: "Maya Birthday", date_mm_dd: "02-29", category: "BIRTHDAY" });
+  await client.updatePlannerDate("d-1", { title: "Maya Bday" });
+  await client.deletePlannerDate("d-1");
+  await client.approvePlannerCandidate("i-1", "PLANNER");
+
+  assert.match(calls[0].url, /\/api\/v1\/life-planner\/overview$/);
+  for (let i = 1; i < calls.length; i += 1) {
+    assert.equal(calls[i].csrf, "csrf-lp");
+  }
+  assert.equal(calls[2].method, "PATCH");
+  assert.equal(calls[5].method, "DELETE");
+  assert.match(calls[9].url, /\/api\/v1\/life-planner\/candidates\/i-1\/approve$/);
+});
+
+test("HomeAssistantSection renders Lock Ultra, Keypad Vision, Safety Monitoring, Automations & API enforces CSRF", async () => {
+  const html = renderToStaticMarkup(
+    createElement(HomeAssistantSection, {
+      role: "ADMIN_PARENT",
+      stepUpValid: true,
+      totpEnabled: false,
+      busy: false,
+      onConnect: () => {},
+      onTestConnection: () => {},
+      onSyncEntities: () => {},
+      onDisconnect: () => {},
+      onAllowlistEntity: () => {},
+      onControlLock: async () => ({}),
+      onAcknowledgeSafetyAlert: async () => ({}),
+      onSaveHaAutomation: async () => ({}),
+      onDeleteHaAutomation: async () => ({}),
+      onRunHaAutomation: async () => ({}),
+      onTriggerHaWorkflow: async () => ({
+        all_locks_secured: true,
+        unlocked_locks: [],
+        open_doors: [],
+        active_lights: [],
+        active_climates: [],
+        unavailable_devices: [],
+        pending_routine_tasks: [],
+        weather_advisory: null,
+        active_safety_alerts: 0,
+      }),
+      haIntegration: {
+        configured: true,
+        connection_status: "CONNECTED",
+        connected: true,
+        ws_active: true,
+        instance_url: "http://192.168.64.3:80",
+        ha_version: "2026.12.3",
+        location_name: "Home",
+        available_device_count: 10,
+        total_entity_count: 12,
+        discovered_entities: [
+          {
+            entity_id: "lock.lock_ultra_1b74",
+            domain: "lock",
+            category: "LOCK",
+            friendly_name: "Lock Ultra 1B74",
+            state: "locked",
+            available: true,
+            device_class: null,
+            unit_of_measurement: null,
+            last_updated_utc: "2026-12-25T05:33:25Z",
+          },
+          {
+            entity_id: "switch.living_room_living_room_lamp_0",
+            domain: "switch",
+            category: "SWITCH",
+            friendly_name: "Living room lamp 0",
+            state: "unavailable",
+            available: false,
+            device_class: "outlet",
+            unit_of_measurement: null,
+            last_updated_utc: "2026-12-25T05:00:00Z",
+          },
+        ],
+        relevant_sensors: [],
+        locks: [
+          {
+            entity_id: "lock.lock_ultra_1b74",
+            friendly_name: "Lock Ultra 1B74",
+            state: "locked",
+            online: true,
+            room: "Front Door",
+            door_entity_id: "binary_sensor.lock_ultra_1b74",
+            door_state: "closed",
+            door_last_changed_utc: "2026-12-25T05:33:20Z",
+            battery_pct: 66,
+            half_locked: false,
+            unclosed_alarm: false,
+            unlocked_alarm: false,
+            auto_lock_paused: false,
+            calibrated: true,
+            keypad_entity_prefix: "keypad_vision_bf45",
+            keypad_battery_pct: 88,
+            keypad_duress_alarm: false,
+            keypad_tamper: false,
+            keypad_lockout_alarm: false,
+            keypad_high_temp_alarm: false,
+            keypad_low_temp_alarm: false,
+            keypad_pir_level: 0,
+            keypad_doorbell_utc: null,
+            bt_proxy_entities: ["button.esp32_s3_bluetooth_proxy_safe_mode_boot"],
+            bt_proxy_status_note: "ESPHome proxy bridge inferred from Lock Ultra/Keypad updates.",
+            allowlisted: true,
+            monitoring_only: true,
+            availability_status: "OPERATIONAL",
+            supported_actions: ["lock", "unlock"],
+            last_error_code: null,
+            last_error_detail: null,
+            last_updated_utc: "2026-12-25T05:33:25Z",
+            source: "HOME_ASSISTANT",
+          },
+        ],
+        safety_alerts: [
+          {
+            alert_key: "ha:duress:binary_sensor.keypad_vision_bf45_duress_alarm",
+            entity_id: "binary_sensor.keypad_vision_bf45_duress_alarm",
+            friendly_name: "Keypad Vision BF45 Duress alarm",
+            room: "Front Door",
+            alert_code: "DURESS_ALARM",
+            severity: "CRITICAL",
+            state_label: "triggered",
+            detail: "SwitchBot Keypad Vision reported a duress PIN entry.",
+            recommended_action: "Verify household safety immediately.",
+            bypass_dedup: true,
+            status: "ACTIVE",
+            acknowledged_by: null,
+            acknowledged_at_utc: null,
+            last_updated_utc: "2026-12-25T06:00:00Z",
+          },
+        ],
+        automation_rules: [
+          {
+            id: "ha-auto-1",
+            name: "Arrival Piano Comfort",
+            purpose: "CHILD_ARRIVAL",
+            trigger_type: "ARRIVAL_CONFIRMED",
+            target_entity_id: "climate.living_room_ac",
+            target_room: "Piano Room",
+            action_domain: "climate",
+            action_name: "set_temperature",
+            action_params: { temperature: 23 },
+            conditions: {},
+            enabled: true,
+            require_parent_auth: true,
+            cooldown_seconds: 300,
+            notify_on_execution: true,
+            notify_on_failure: true,
+            verification_method: "HA_STATE_READBACK",
+            last_executed_at_utc: "2026-12-25T06:01:00Z",
+            last_outcome: "STATE_VERIFIED",
+            last_error_detail: null,
+            updated_at_utc: "2026-12-25T06:01:00Z",
+            updated_by: "parent-1",
+          },
+        ],
+        automation_executions: [
+          {
+            id: "haexec-1",
+            rule_id: "ha-auto-1",
+            trigger_source: "ARRIVAL_CONFIRMED",
+            target_entity_id: "climate.living_room_ac",
+            action_domain: "climate",
+            action_name: "set_temperature",
+            params: { temperature: 23 },
+            verification_stage: "STATE_VERIFIED",
+            verified: true,
+            detail: "PIANO_ROOM verified (state=heat, target=23.0°C).",
+            actor_id: "parent-1",
+            executed_at_utc: "2026-12-25T06:01:00Z",
+          },
+        ],
+        climates: [],
+        lights: [],
+        switches: [],
+        sensors: [],
+        rooms: [],
+        recent_events: [],
+        last_event_received: null,
+        last_successful_connection_utc: "2026-12-25T05:33:25Z",
+        last_sync_at_utc: "2026-12-25T05:33:25Z",
+        last_error_code: null,
+        last_error_detail: null,
+        reconnect_attempts: 0,
+        lock_monitoring_only: true,
+      },
+    }),
+  );
+
+  assert.match(html, /Household Overview/);
+  assert.match(html, /Lock Ultra 1B74/);
+  assert.match(html, /Door: CLOSED/);
+  assert.match(html, /Lock Battery: 66%/);
+  assert.match(html, /Keypad Battery: 88%/);
+  assert.match(html, /Unlock Door/);
+  assert.match(html, /DURESS_ALARM/);
+  assert.match(html, /Acknowledge/);
+  assert.match(html, /Arrival Piano Comfort/);
+  assert.match(html, /STATE_VERIFIED/);
+
+  const calls = [];
+  const client = new HomeguardParentApiClient(
+    async (input, init) => {
+      calls.push({
+        url: String(input),
+        method: init?.method ?? "GET",
+        csrf: new Headers(init?.headers).get("X-CSRF-Token"),
+      });
+      return new Response(JSON.stringify({ ok: true }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    },
+    "http://127.0.0.1:8443",
+  );
+  client.setCsrfToken("csrf-ha-exp");
+  await client.controlHomeAssistantLock("lock.lock_ultra_1b74", {
+    action: "unlock",
+    confirm_sensitive: true,
+  });
+  await client.acknowledgeHomeAssistantSafetyAlert("ha:duress:test", "Checked");
+  await client.getHomeAssistantAutomations();
+  await client.saveHomeAssistantAutomation({
+    name: "Test Rule",
+    purpose: "ROOM_COMFORT",
+    trigger_type: "BEDTIME",
+    target_entity_id: "climate.living_room_ac",
+    target_room: "Piano Room",
+    action_domain: "climate",
+    action_name: "turn_off",
+  });
+  await client.runHomeAssistantAutomation("r-1");
+  await client.deleteHomeAssistantAutomation("r-1");
+  await client.triggerHomeAssistantWorkflow("DEPARTURE");
+
+  assert.equal(calls[0].csrf, "csrf-ha-exp");
+  assert.equal(calls[1].csrf, "csrf-ha-exp");
+  assert.equal(calls[3].csrf, "csrf-ha-exp");
+  assert.equal(calls[4].csrf, "csrf-ha-exp");
+  assert.equal(calls[5].method, "DELETE");
+  assert.equal(calls[5].csrf, "csrf-ha-exp");
+  assert.match(calls[6].url, /\/api\/integrations\/home-assistant\/workflows\/DEPARTURE\/run$/);
+
+  // Remodeled SmartHomeView surface renders AI quick-ask, FSM posture, collapsible diagnostics, & hides duplicate cards
+  const remodeledHtml = renderToStaticMarkup(
+    createElement(SmartHomeView, {
+      role: "ADMIN_PARENT",
+      overview: {
+        providers: [],
+        rooms: [],
+        devices: [],
+        automations: [],
+        recent_events: [],
+        offline_devices: [],
+      },
+      parentSnapshot: {
+        fsm_state: "SESSION_ACTIVE",
+        arrival_status: "PARENT_CONFIRMED",
+        identity_verified: true,
+        emergency_active: false,
+        degraded_mode: false,
+        degraded_error_code: null,
+        session_id: "sess-1",
+        recovery_gate_state: "OK",
+        current_step_id: null,
+        routine_id: "routine-demo-arrival",
+        started_at_utc: "2026-12-25T05:30:00Z",
+        ended_at_utc: null,
+        preempted_from_state: null,
+        alarm_silenced: false,
+        storage_unavailable: false,
+        durable_persisted: true,
+        alert_id: null,
+        help_active: false,
+        help_escalated: false,
+        help_reason: null,
+        child_id: "child-demo-1",
+        routine_steps: [],
+        step_states: [],
+        reminders: [],
+        audit_events: [],
+        door_device: null,
+      },
+      onAskCompanion: async () => "Verified locked",
+      haIntegration: {
+        configured: true,
+        connection_status: "CONNECTED",
+        connected: true,
+        ws_active: true,
+        instance_url: "http://192.168.64.3:80",
+        ha_version: "2026.12.3",
+        location_name: "Home",
+        available_device_count: 5,
+        total_entity_count: 6,
+        discovered_entities: [],
+        relevant_sensors: [],
+        locks: [
+          {
+            entity_id: "lock.lock_ultra_1b74",
+            friendly_name: "Lock Ultra 1B74",
+            state: "locked",
+            online: true,
+            room: "Front Door",
+            door_entity_id: "binary_sensor.lock_ultra_1b74",
+            door_state: "closed",
+            door_last_changed_utc: null,
+            battery_pct: 66,
+            half_locked: false,
+            unclosed_alarm: false,
+            unlocked_alarm: false,
+            auto_lock_paused: false,
+            calibrated: true,
+            keypad_entity_prefix: "keypad_vision_bf45",
+            keypad_battery_pct: 88,
+            keypad_duress_alarm: false,
+            keypad_tamper: false,
+            keypad_lockout_alarm: false,
+            keypad_high_temp_alarm: false,
+            keypad_low_temp_alarm: false,
+            keypad_pir_level: 0,
+            keypad_doorbell_utc: null,
+            bt_proxy_entities: [],
+            bt_proxy_status_note: null,
+            allowlisted: true,
+            monitoring_only: true,
+            availability_status: "OPERATIONAL",
+            supported_actions: ["lock", "unlock"],
+            last_error_code: null,
+            last_error_detail: null,
+            last_updated_utc: null,
+            source: "HOME_ASSISTANT",
+          },
+        ],
+        climates: [],
+        lights: [],
+        switches: [],
+        sensors: [],
+        safety_alerts: [],
+        rooms: [],
+        recent_events: [],
+        last_event_received: null,
+        last_successful_connection_utc: null,
+        last_sync_at_utc: null,
+        last_error_code: null,
+        last_error_detail: null,
+        reconnect_attempts: 0,
+        lock_monitoring_only: true,
+      },
+      busy: false,
+      onSyncDevices: async () => true,
+      onCommandDevice: async () => true,
+      onControlRoomLighting: async () => true,
+      onClearManualOverride: async () => true,
+      onUpdateDevicePermissions: async () => true,
+      onUpdateRoomPermissions: async () => true,
+      onToggleAutomationRule: async () => true,
+      onTriggerAutomation: async () => true,
+      onRegisterDevice: async () => true,
+    }),
+  );
+
+  assert.match(remodeledHtml, /Smart Home &amp; Entry Intelligence/);
+  assert.match(remodeledHtml, /Household FSM: SESSION_ACTIVE/);
+  assert.match(remodeledHtml, /Ask HOMEGUARD Companion about live household state/);
+  assert.match(remodeledHtml, /Technical Diagnostics &amp; Home Assistant Bridge/);
+  assert.doesNotMatch(remodeledHtml, /Register smart-home device manually/);
+
+  assert.deepEqual(
+    PRIMARY_NAV_ITEMS.map((item) => item.label),
+    [
+      "Overview",
+      "Security & Entry",
+      "Environment",
+      "Safety",
+      "Automations",
+      "Devices",
+      "AI Companion",
+      "Settings",
+    ],
+  );
+
+  const integrationsHtml = renderToStaticMarkup(
+    createElement(HomeAssistantSection, {
+      role: "ADMIN_PARENT",
+      surfaceMode: "integrations",
+      haIntegration: null,
+      busy: false,
+      onConnect: () => {},
+      onTestConnection: () => {},
+      onSyncEntities: () => {},
+      onDisconnect: () => {},
+    }),
+  );
+  assert.match(integrationsHtml, /Home Assistant instance &amp; live sensor telemetry/);
+  assert.match(integrationsHtml, /Relevant Sensor States/);
+  assert.doesNotMatch(integrationsHtml, /Cameras/i);
+
+  const securityEmptyHtml = renderToStaticMarkup(
+    createElement(HomeAssistantSection, {
+      role: "ADMIN_PARENT",
+      surfaceMode: "security",
+      haIntegration: null,
+      busy: false,
+      onConnect: () => {},
+      onTestConnection: () => {},
+      onSyncEntities: () => {},
+      onDisconnect: () => {},
+    }),
+  );
+  assert.match(securityEmptyHtml, /No physical lock or entry sensor has been synchronized/);
+});
+
+test("Devices dashboard hides raw entity IDs, deduplicates paired AC switches, shows unavailable banners & Overview room summary", () => {
+  const haSnap = {
+    configured: true,
+    connection_status: "CONNECTED",
+    connected: true,
+    ws_active: true,
+    instance_url: "http://192.168.64.3",
+    ha_version: "2026.12.3",
+    location_name: "Home",
+    available_device_count: 71,
+    total_entity_count: 73,
+    discovered_entities: [
+      {
+        entity_id: "switch.living_room_living_room_lamp_0",
+        domain: "switch",
+        category: "SWITCH",
+        friendly_name: "Living room lamp 0",
+        state: "unavailable",
+        available: false,
+        device_class: "outlet",
+        unit_of_measurement: null,
+        last_updated_utc: "2026-12-24T14:48:35Z",
+      },
+      {
+        entity_id: "light.living_room_living_room_lamp_dnd",
+        domain: "light",
+        category: "LIGHT",
+        friendly_name: "Living room lamp Dnd",
+        state: "unavailable",
+        available: false,
+        device_class: null,
+        unit_of_measurement: null,
+        last_updated_utc: "2026-12-24T14:48:35Z",
+      },
+    ],
+    relevant_sensors: [],
+    locks: [
+      {
+        entity_id: "lock.lock_ultra_1b74",
+        friendly_name: "Lock Ultra 1B74",
+        state: "locked",
+        online: true,
+        room: "Front Door",
+        door_entity_id: "binary_sensor.lock_ultra_1b74",
+        door_state: "closed",
+        door_last_changed_utc: null,
+        battery_pct: 66,
+        half_locked: false,
+        unclosed_alarm: false,
+        unlocked_alarm: false,
+        auto_lock_paused: false,
+        calibrated: true,
+        keypad_entity_prefix: "keypad_vision_bf45",
+        keypad_battery_pct: 88,
+        keypad_duress_alarm: false,
+        keypad_tamper: false,
+        keypad_lockout_alarm: false,
+        keypad_high_temp_alarm: false,
+        keypad_low_temp_alarm: false,
+        keypad_pir_level: 0,
+        keypad_doorbell_utc: null,
+        bt_proxy_entities: ["button.esp32_s3_bluetooth_proxy_safe_mode_boot"],
+        bt_proxy_status_note: "Proxy active",
+        allowlisted: true,
+        monitoring_only: true,
+        availability_status: "OPERATIONAL",
+        supported_actions: ["lock", "unlock"],
+        last_error_code: null,
+        last_error_detail: null,
+        last_updated_utc: "2026-12-25T05:44:13Z",
+        source: "HOME_ASSISTANT",
+      },
+    ],
+    climates: [
+      {
+        entity_id: "climate.living_room_ac",
+        friendly_name: "PIANO_ROOM",
+        room: "Piano Room",
+        state: "off",
+        hvac_action: "off",
+        current_temperature: 21,
+        target_temperature: null,
+        min_temp: 16,
+        max_temp: 30,
+        target_temp_step: 1,
+        temperature_unit: "°C",
+        hvac_modes: ["off", "cool", "heat"],
+        fan_mode: "Auto",
+        fan_modes: ["Auto", "Quiet"],
+        swing_mode: "Off",
+        swing_modes: ["Off", "Vertical"],
+        humidity_pct: 55,
+        outside_temperature: 7.5,
+        power_kw: 0,
+        energy_kwh_today: 1.6,
+        paired_power_switch_id: "switch.living_room_ac_power",
+        online: true,
+        allowlisted: true,
+        last_updated_utc: "2026-12-25T06:15:03Z",
+        source: "HOME_ASSISTANT",
+      },
+    ],
+    switches: [
+      {
+        entity_id: "switch.living_room_ac_power",
+        friendly_name: "PIANO_ROOM Power",
+        room: "Piano Room",
+        state: "off",
+        online: true,
+        is_meross_candidate: false,
+        allowlisted: false,
+        last_updated_utc: "2026-12-25T06:15:03Z",
+        source: "HOME_ASSISTANT",
+      },
+      {
+        entity_id: "switch.living_room_living_room_lamp_0",
+        friendly_name: "Living room lamp 0",
+        room: "Living Room",
+        state: "unavailable",
+        online: false,
+        is_meross_candidate: true,
+        allowlisted: true,
+        last_updated_utc: "2026-12-24T14:48:35Z",
+        source: "HOME_ASSISTANT",
+      },
+    ],
+    lights: [
+      {
+        entity_id: "light.living_room_living_room_lamp_dnd",
+        friendly_name: "Living room lamp Dnd",
+        room: "Living Room",
+        state: "unavailable",
+        online: false,
+        brightness_pct: null,
+        color_mode: null,
+        supported_color_modes: ["onoff"],
+        allowlisted: true,
+        last_updated_utc: "2026-12-24T14:48:35Z",
+        source: "HOME_ASSISTANT",
+      },
+    ],
+    sensors: [
+      {
+        entity_id: "sensor.living_room_ac_inside_temperature",
+        friendly_name: "PIANO_ROOM Inside temperature",
+        room: "Piano Room",
+        sensor_kind: "temperature",
+        value: "21.0",
+        numeric_value: 21,
+        unit_of_measurement: "°C",
+        device_class: "temperature",
+        state_class: "measurement",
+        online: true,
+        last_updated_utc: "2026-12-25T04:59:57Z",
+      },
+    ],
+    safety_alerts: [],
+    rooms: [
+      {
+        room: "Piano Room",
+        climate_ids: ["climate.living_room_ac"],
+        switch_ids: ["switch.living_room_ac_power"],
+        light_ids: [],
+        sensor_ids: ["sensor.living_room_ac_inside_temperature"],
+        temperature_c: 21,
+        humidity_pct: 55,
+        power_kw: 0,
+        energy_kwh_today: 1.6,
+      },
+      {
+        room: "Living Room",
+        climate_ids: [],
+        switch_ids: ["switch.living_room_living_room_lamp_0"],
+        light_ids: ["light.living_room_living_room_lamp_dnd"],
+        sensor_ids: [],
+        temperature_c: null,
+        humidity_pct: null,
+        power_kw: null,
+        energy_kwh_today: null,
+      },
+    ],
+    environment: {
+      total_power_kw: 0.38,
+      total_energy_kwh_today: 5.4,
+      meross_signal_strength_pct: null,
+      weather_state: "rainy",
+      weather_temperature_c: 7.5,
+      weather_humidity_pct: 80,
+      backup_manager_state: "idle",
+    },
+    recent_events: [],
+    last_event_received: null,
+    last_successful_connection_utc: "2026-12-25T06:33:57Z",
+    last_sync_at_utc: "2026-12-25T06:33:57Z",
+    last_error_code: null,
+    last_error_detail: null,
+    reconnect_attempts: 0,
+    lock_monitoring_only: true,
+  };
+
+  const devicesHtml = renderToStaticMarkup(
+    createElement(HomeAssistantSection, {
+      role: "ADMIN_PARENT",
+      surfaceMode: "devices",
+      haIntegration: haSnap,
+      stepUpValid: true,
+      busy: false,
+      onConnect: () => {},
+      onTestConnection: () => {},
+      onSyncEntities: () => {},
+      onDisconnect: () => {},
+    }),
+  );
+
+  const userFacingDevicesHtml = devicesHtml.split("hg-sh-tech-drawer")[0];
+  assert.match(userFacingDevicesHtml, /Search devices or rooms/);
+  assert.match(userFacingDevicesHtml, /Front Door/);
+  assert.match(userFacingDevicesHtml, /Door Contact Sensor/);
+  assert.match(userFacingDevicesHtml, /Keypad Vision/);
+  assert.match(userFacingDevicesHtml, /ESP32 Bluetooth Proxy/);
+  assert.match(userFacingDevicesHtml, /Unavailable \(2\)/);
+  assert.match(userFacingDevicesHtml, /Details/);
+  assert.match(userFacingDevicesHtml, /Monitoring-only arrival/);
+  assert.match(userFacingDevicesHtml, /hg-ha-unavailable-banner/);
+  assert.match(userFacingDevicesHtml, /hg-sensor-tile/);
+  assert.doesNotMatch(userFacingDevicesHtml, /PIANO_ROOM Power/);
+  assert.doesNotMatch(userFacingDevicesHtml, /HA Backup:/);
+  assert.doesNotMatch(userFacingDevicesHtml, /Backup Manager|Sun Next rising/i);
+  assert.doesNotMatch(userFacingDevicesHtml, /<code>climate\.living_room_ac<\/code>/);
+  assert.doesNotMatch(userFacingDevicesHtml, /<code>switch\.living_room_living_room_lamp_0<\/code>/);
+  assert.doesNotMatch(devicesHtml, /RoboVac|camera\./i);
+
+  // Simulator devices (e.g. Bedroom Smart Light) must NOT render when HA is configured even if disconnected
+  const haOfflineSmartHome = renderToStaticMarkup(
+    createElement(SmartHomeView, {
+      role: "ADMIN_PARENT",
+      overview: {
+        devices: [
+          {
+            device_id: "light.bedroom_lamp",
+            external_entity_id: "light.bedroom_lamp",
+            name: "Bedroom Smart Light",
+            room: "Bedroom",
+            device_type: "LIGHT",
+            provider: "SIMULATOR",
+            capabilities: ["on_off"],
+            online: true,
+            power_state: "off",
+            brightness_pct: 0,
+            color_temp_kelvin: 3200,
+            attributes: {},
+            manual_override: false,
+            last_communicated_utc: "2026-12-25T05:00:00Z",
+            permission: {
+              caregiver_control_allowed: true,
+              automation_allowed: true,
+              child_voice_allowed: false,
+              max_brightness_pct: 100,
+            },
+          },
+        ],
+        rooms: [],
+        providers: [],
+        offline_devices: [],
+        automations: [],
+        activity: [],
+      },
+      haIntegration: {
+        ...haSnap,
+        connected: false,
+        connection_status: "RECONNECTING",
+      },
+      busy: false,
+      onSyncDevices: async () => true,
+      onCommandDevice: async () => true,
+      onControlRoomLighting: async () => true,
+      onClearManualOverride: async () => true,
+      onUpdateDevicePermissions: async () => true,
+      onUpdateRoomPermissions: async () => true,
+      onToggleAutomationRule: async () => true,
+      onTriggerAutomation: async () => true,
+      onRegisterDevice: async () => true,
+    }),
+  );
+  assert.doesNotMatch(haOfflineSmartHome, /Bedroom Smart Light/);
+  assert.doesNotMatch(haOfflineSmartHome, /Software Simulator/);
+
+  const overviewHtml = renderToStaticMarkup(
+    createElement(HomeView, {
+      snapshot: null,
+      routines: [],
+      door: null,
+      readiness: null,
+      haIntegration: haSnap,
+      busy: false,
+      onConfirmArrival: () => {},
+      onAckEmergency: () => {},
+      onNavigate: () => {},
+    }),
+  );
+
+  assert.match(overviewHtml, /Manage Devices/);
+  assert.match(overviewHtml, /Piano Room/);
+  assert.match(overviewHtml, /66% battery/);
+  assert.match(overviewHtml, /Unavailable devices:/);
+  assert.match(overviewHtml, /Living room lamp 0/);
+  assert.match(overviewHtml, /Favorites/);
+  assert.match(overviewHtml, /Spaces &amp; Rooms/);
+  assert.match(overviewHtml, /Home Security/);
+  assert.match(overviewHtml, /Maintenance/);
+});
+
+test("auth reliability, API base URL validation, SPA HTML detection, and vercel.json rewrites", async () => {
+  // 1. Strict API base URL validation
+  const prodPage = {
+    protocol: "https:",
+    hostname: "homeguard-roan.vercel.app",
+    origin: "https://homeguard-roan.vercel.app",
+  };
+  assert.ok(evaluateApiBaseUrl("", prodPage).error?.includes("VITE_HOMEGUARD_API_BASE_URL"));
+  assert.ok(evaluateApiBaseUrl("http://backend.example.com", prodPage).error?.includes("Insecure HTTP"));
+  assert.ok(evaluateApiBaseUrl("https://127.0.0.1:8443", prodPage).error?.includes("Loopback"));
+  assert.ok(
+    evaluateApiBaseUrl("https://homeguard-roan.vercel.app", prodPage).error?.includes(
+      "static frontend origin",
+    ),
+  );
+  assert.ok(
+    evaluateApiBaseUrl("https://host.ts.net/api", prodPage).error?.includes("no path"),
+  );
+  assert.ok(
+    evaluateApiBaseUrl("https://user:pass@host.ts.net", prodPage).error?.includes("credentials"),
+  );
+  assert.deepEqual(evaluateApiBaseUrl("https://host.ts.net", prodPage), {
+    baseUrl: "https://host.ts.net",
+    error: null,
+  });
+  assert.deepEqual(
+    evaluateApiBaseUrl("", { protocol: "http:", hostname: "127.0.0.1", origin: "http://127.0.0.1:5173" }),
+    { baseUrl: "", error: null },
+  );
+
+  // 2. Vercel SPA rewrite rules must NEVER intercept /api/*, /dev/*, /readyz, /healthz, or /assets/*
+  const vercelCfg = JSON.parse(readFileSync(new URL("../vercel.json", import.meta.url), "utf8"));
+  assert.ok(Array.isArray(vercelCfg.rewrites) && vercelCfg.rewrites.length > 0);
+  const spaSource = vercelCfg.rewrites[0].source;
+  const spaRegex = new RegExp(`^${spaSource}$`);
+  for (const apiPath of [
+    "/api/v1/auth/login",
+    "/api/v1/auth/me",
+    "/api/v1/events/stream",
+    "/dev/simulator/session/status",
+    "/readyz",
+    "/healthz",
+    "/assets/index-abc.js",
+  ]) {
+    assert.equal(spaRegex.test(apiPath), false, `SPA rewrite must NOT match ${apiPath}`);
+  }
+  for (const uiPath of ["/", "/overview", "/security", "/settings"]) {
+    assert.equal(spaRegex.test(uiPath), true, `SPA rewrite should match UI path ${uiPath}`);
+  }
+
+  // 3. Login error categorization & safe diagnostics (never leaks passwords/tokens)
+  clearAuthDiagnostics();
+  const makeResp = (status, body, contentType = "application/json") => ({
+    ok: status >= 200 && status < 300,
+    status,
+    headers: { get: (k) => (k.toLowerCase() === "content-type" ? contentType : null) },
+    json: async () => (typeof body === "string" ? JSON.parse(body) : body),
+  });
+
+  // Valid login -> refresh -> logout clears CSRF
+  let mode = "ok";
+  const client = new HomeguardParentApiClient(
+    async (url, init) => {
+      if (mode === "network") throw new TypeError("Failed to fetch");
+      if (mode === "401") return makeResp(401, { detail: "Invalid username or password." });
+      if (mode === "405") return makeResp(405, "Method Not Allowed", "text/html");
+      if (mode === "429") return makeResp(429, { detail: "Too many attempts" });
+      if (mode === "503") return makeResp(503, { detail: "Backend unavailable" });
+      if (mode === "html200") return makeResp(200, "<!doctype html>", "text/html; charset=utf-8");
+      if (String(url).endsWith("/login")) {
+        return makeResp(200, {
+          account_id: "acc-1",
+          username: "parent",
+          role: "ADMIN_PARENT",
+          csrf_token: "csrf-secret-xyz",
+          step_up_valid: true,
+          totp_enabled: false,
+        });
+      }
+      if (String(url).endsWith("/me")) {
+        return makeResp(200, {
+          account_id: "acc-1",
+          username: "parent",
+          role: "ADMIN_PARENT",
+          csrf_token: "csrf-secret-xyz",
+          step_up_valid: true,
+          totp_enabled: false,
+        });
+      }
+      if (String(url).endsWith("/logout")) {
+        assert.equal(init?.headers?.["X-CSRF-Token"], "csrf-secret-xyz");
+        return makeResp(200, { status: "logged_out" });
+      }
+      return makeResp(404, { detail: "not found" });
+    },
+    "https://backend.ts.net",
+    prodPage,
+  );
+
+  // Empty/whitespace credentials rejected client-side without calling fetch
+  await assert.rejects(() => client.login("   ", "secret"), /Enter both your username and password/);
+  await assert.rejects(() => client.login("parent", "   "), /Enter both your username and password/);
+
+  const session = await client.login("  parent  ", "SuperSecretPass99!");
+  assert.equal(session.username, "parent");
+  assert.equal(client.getCsrfToken(), "csrf-secret-xyz");
+
+  const refreshed = await client.getMe();
+  assert.equal(refreshed.account_id, "acc-1");
+
+  await client.logout();
+  assert.equal(client.getCsrfToken(), null);
+
+  mode = "401";
+  await assert.rejects(() => client.login("parent", "bad-pass"), (err) => err.status === 401);
+
+  mode = "405";
+  await assert.rejects(
+    () => client.login("parent", "pass"),
+    (err) => err.status === 405 && /static frontend/i.test(err.message),
+  );
+
+  mode = "429";
+  await assert.rejects(() => client.login("parent", "pass"), (err) => err.status === 429);
+
+  mode = "503";
+  await assert.rejects(() => client.login("parent", "pass"), (err) => err.status === 503);
+
+  mode = "html200";
+  await assert.rejects(
+    () => client.login("parent", "pass"),
+    (err) => err.status === 502 && /Unexpected HTML response/i.test(err.message),
+  );
+
+  mode = "network";
+  await assert.rejects(
+    () => client.login("parent", "pass"),
+    (err) => err.status === 0 && /Unable to reach/i.test(err.message),
+  );
+
+  const diagText = JSON.stringify(getRecentAuthDiagnostics());
+  assert.doesNotMatch(diagText, /SuperSecretPass99!|bad-pass|csrf-secret-xyz/);
+  assert.match(diagText, /"invalid_credentials"/);
+  assert.match(diagText, /"spa_html_response"/);
+  assert.match(diagText, /"network_or_cors"/);
+});
+
+test("HomeAssistantSection surfaces inline Allow Control and batch enable for non-lock devices", () => {
+  const lockedHaSnap = {
+    configured: true,
+    connected: true,
+    connection_status: "CONNECTED",
+    ws_active: true,
+    instance_url: "http://192.168.64.3",
+    ha_version: "2026.12.3",
+    location_name: "Home",
+    available_device_count: 3,
+    total_entity_count: 3,
+    discovered_entities: [],
+    relevant_sensors: [],
+    locks: [
+      {
+        entity_id: "lock.lock_ultra_1b74",
+        friendly_name: "main door lock",
+        room: "Front Door",
+        state: "locked",
+        online: true,
+        allowlisted: false,
+        monitoring_only: true,
+        door_state: "closed",
+        battery_pct: 66,
+        keypad_battery_pct: 88,
+        bt_proxy_count: 2,
+        bt_proxy_entities: [],
+        keypad_alarms: [],
+        lock_alarms: [],
+        last_updated_utc: "2026-12-25T10:00:00Z",
+        last_error_code: null,
+        last_error_detail: null,
+      },
+    ],
+    climates: [
+      {
+        entity_id: "climate.living_room_ac1",
+        friendly_name: "Office room AC",
+        room: "Office Room",
+        state: "off",
+        hvac_action: "off",
+        hvac_modes: ["off", "cool", "heat"],
+        fan_mode: "Auto",
+        fan_modes: ["Auto", "Quiet"],
+        swing_mode: "Off",
+        swing_modes: ["Off", "Vertical"],
+        current_temperature: 20,
+        target_temperature: null,
+        temperature_unit: "°C",
+        min_temp: 7,
+        max_temp: 35,
+        target_temp_step: 1,
+        humidity_pct: null,
+        power_kw: null,
+        energy_kwh_today: null,
+        online: true,
+        allowlisted: false,
+        last_updated_utc: "2026-12-25T10:00:00Z",
+      },
+    ],
+    lights: [
+      {
+        entity_id: "light.living_room_living_room_lamp_dnd",
+        friendly_name: "Living room lamp Dnd",
+        room: "Living Room",
+        state: "on",
+        supported_color_modes: ["onoff"],
+        online: true,
+        allowlisted: false,
+        last_updated_utc: "2026-12-25T10:00:00Z",
+      },
+    ],
+    switches: [],
+    sensors: [],
+    rooms: [
+      {
+        room: "Office Room",
+        climate_ids: ["climate.living_room_ac1"],
+        switch_ids: [],
+        light_ids: [],
+        sensor_ids: [],
+        temperature_c: 20,
+        humidity_pct: null,
+        power_kw: null,
+        energy_kwh_today: null,
+      },
+      {
+        room: "Living Room",
+        climate_ids: [],
+        switch_ids: [],
+        light_ids: ["light.living_room_living_room_lamp_dnd"],
+        sensor_ids: [],
+        temperature_c: null,
+        humidity_pct: null,
+        power_kw: null,
+        energy_kwh_today: null,
+      },
+    ],
+    safety_alerts: [],
+    automation_rules: [],
+    automation_executions: [],
+    recent_events: [],
+    last_event_received: null,
+    last_successful_connection_utc: "2026-12-25T10:00:00Z",
+    last_sync_at_utc: "2026-12-25T10:00:00Z",
+    last_error_code: null,
+    last_error_detail: null,
+    reconnect_attempts: 0,
+    lock_monitoring_only: true,
+  };
+
+  const html = renderToStaticMarkup(
+    createElement(HomeAssistantSection, {
+      role: "ADMIN_PARENT",
+      haIntegration: lockedHaSnap,
+      surfaceMode: "smart_home",
+      stepUpValid: true,
+      busy: false,
+      onConnect: () => {},
+      onTestConnection: () => {},
+      onSyncEntities: () => {},
+      onDisconnect: () => {},
+      onAllowlistEntity: () => {},
+      onAllowlistEntitiesBatch: () => {},
+      onControlClimate: () => {},
+      onControlLight: () => {},
+      onControlLock: () => {},
+    }),
+  );
+
+  assert.doesNotMatch(html, /Control locked — open Details to allow/);
+  assert.match(html, /Enable all climate, light &amp; plug controls \(2\)/);
+  assert.match(html, /Allow Control/);
+  assert.match(html, /Allow Lock/);
+  assert.match(html, /Individual approval required/);
 });

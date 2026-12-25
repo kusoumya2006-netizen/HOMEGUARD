@@ -30,6 +30,13 @@ ALLOWED_SSE_EVENT_TYPES: frozenset[str] = frozenset(
         "RecoveryGateChanged",
         "MicStateChanged",
         "DoorStateChanged",
+        "IntelligenceContextUpdated",
+        "IntelligenceHubUpdated",
+        "SmartHomeUpdated",
+        "HomeAssistantStatusUpdated",
+        "HomeAssistantStateChanged",
+        "GmailIncomingEmail",
+        "GmailNotificationUpdated",
     }
 )
 

@@ -10,7 +10,13 @@ from typing import Any, Literal
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, status
 from pydantic import BaseModel, ConfigDict, Field
 
-from homeguard.adapters.home_assistant import HomeAssistantAdapter, HomeAssistantControlError
+from homeguard.adapters.door.home_assistant_adapter import resolve_door_device_telemetry
+from homeguard.adapters.home_assistant import (
+    HomeAssistantAdapter,
+    HomeAssistantClientError,
+    HomeAssistantControlError,
+    HomeAssistantIntegrationService,
+)
 from homeguard.companion import CompanionService, HorizonSelector
 from homeguard.domain.enums import Role, VerificationStatus
 from homeguard.gateway import EgressBlockedError, IntegrationGateway
@@ -516,9 +522,10 @@ async def list_operations_devices(
     """Return Home Assistant connection status & verified devices or simulator fallback."""
     adapter = _get_ha_adapter(request)
     repo = _get_household_repo(request)
-    snap, maint = await asyncio.gather(
+    snap, maint, door_tel = await asyncio.gather(
         asyncio.to_thread(adapter.get_snapshot),
         asyncio.to_thread(repo.list_maintenance_reminders),
+        resolve_door_device_telemetry(request.app.state),
     )
     return {
         "configured": snap.configured,
@@ -527,6 +534,7 @@ async def list_operations_devices(
         "detail": snap.detail,
         "devices": [asdict(d) for d in snap.devices],
         "maintenance": [asdict(m) for m in maint],
+        "door_device": door_tel,
     }
 
 
@@ -639,6 +647,118 @@ async def apply_companion_recommendation(
     session: AuthSession = Depends(_require_admin_basic),  # noqa: B008
 ) -> dict[str, Any]:
     """Execute a parent-confirmed proactive recommendation safely & deterministically."""
+    if payload.action_kind == "HA_DEVICE_CONTROL":
+        store = get_session_store(request)
+        if not store.has_valid_step_up(session):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="STEP_UP_REQUIRED",
+            )
+        ha_svc = getattr(request.app.state, "home_assistant_integration", None)
+        if not isinstance(ha_svc, HomeAssistantIntegrationService):
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="HomeAssistantIntegrationService not initialized.",
+            )
+        ap = payload.action_payload
+        domain = str(ap.get("domain") or "").strip().lower()
+        entity_id = str(ap.get("entity_id") or "").strip()
+        action = str(ap.get("action") or "").strip().lower()
+        raw_params = ap.get("params")
+        params: dict[str, Any] = dict(raw_params) if isinstance(raw_params, dict) else {}
+        try:
+            if domain == "switch" and action in {"turn_on", "turn_off", "toggle"}:
+                sw = await ha_svc.execute_switch_action(
+                    entity_id=entity_id,
+                    action=action,  # type: ignore[arg-type]
+                    actor_id=session.account_id,
+                    actor_role=session.role,
+                    initiated_by_ai=False,
+                )
+                return {"applied": True, "kind": "HA_DEVICE_CONTROL", "entity": asdict(sw)}
+            if domain == "climate":
+                cl = await ha_svc.execute_climate_action(
+                    entity_id=entity_id,
+                    action=action,  # type: ignore[arg-type]
+                    actor_id=session.account_id,
+                    actor_role=session.role,
+                    hvac_mode=(
+                        str(params["hvac_mode"]) if params.get("hvac_mode") is not None else None
+                    ),
+                    temperature=(
+                        float(params["temperature"])
+                        if params.get("temperature") is not None
+                        else None
+                    ),
+                    target_temp_low=(
+                        float(params["target_temp_low"])
+                        if params.get("target_temp_low") is not None
+                        else None
+                    ),
+                    target_temp_high=(
+                        float(params["target_temp_high"])
+                        if params.get("target_temp_high") is not None
+                        else None
+                    ),
+                    fan_mode=(
+                        str(params["fan_mode"]) if params.get("fan_mode") is not None else None
+                    ),
+                    swing_mode=(
+                        str(params["swing_mode"]) if params.get("swing_mode") is not None else None
+                    ),
+                    swing_horizontal_mode=(
+                        str(params["swing_horizontal_mode"])
+                        if params.get("swing_horizontal_mode") is not None
+                        else None
+                    ),
+                    preset_mode=(
+                        str(params["preset_mode"])
+                        if params.get("preset_mode") is not None
+                        else None
+                    ),
+                    humidity=(
+                        int(params["humidity"]) if params.get("humidity") is not None else None
+                    ),
+                    initiated_by_ai=False,
+                )
+                return {"applied": True, "kind": "HA_DEVICE_CONTROL", "entity": asdict(cl)}
+            if domain == "light":
+                rgb_raw = params.get("rgb_color")
+                hs_raw = params.get("hs_color")
+                lt = await ha_svc.execute_light_action(
+                    entity_id=entity_id,
+                    action=action,  # type: ignore[arg-type]
+                    actor_id=session.account_id,
+                    actor_role=session.role,
+                    brightness_pct=(
+                        int(params["brightness_pct"])
+                        if params.get("brightness_pct") is not None
+                        else None
+                    ),
+                    color_temp_kelvin=(
+                        int(params["color_temp_kelvin"])
+                        if params.get("color_temp_kelvin") is not None
+                        else None
+                    ),
+                    rgb_color=[int(x) for x in rgb_raw] if isinstance(rgb_raw, list) else None,
+                    hs_color=[float(x) for x in hs_raw] if isinstance(hs_raw, list) else None,
+                    effect=str(params["effect"]) if params.get("effect") is not None else None,
+                    initiated_by_ai=False,
+                )
+                return {"applied": True, "kind": "HA_DEVICE_CONTROL", "entity": asdict(lt)}
+        except HomeAssistantClientError as exc:
+            code_num = (
+                status.HTTP_403_FORBIDDEN
+                if exc.error_code
+                in {"HA_DEVICE_NOT_ALLOWLISTED", "HA_PARENT_REQUIRED", "HA_AI_ACTION_PROHIBITED"}
+                else status.HTTP_422_UNPROCESSABLE_CONTENT
+            )
+            raise HTTPException(status_code=code_num, detail=str(exc)) from exc
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=f"Unsupported Home Assistant domain/action '{domain}.{action}'.",
+        )
+
     companion = _get_companion(request)
     try:
         return await asyncio.to_thread(

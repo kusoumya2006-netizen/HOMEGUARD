@@ -1038,6 +1038,656 @@ def _build_v8_sql() -> str:
     """
 
 
+def _build_v9_sql() -> str:
+    """Forward-only Migration v9: policies, step dependencies, decisions, exceptions, & actions."""
+    return """
+    CREATE TABLE IF NOT EXISTS HOUSEHOLD_POLICIES (
+        policy_id TEXT PRIMARY KEY,
+        require_parent_confirm_for_routine INTEGER NOT NULL DEFAULT 0 CHECK(
+            require_parent_confirm_for_routine IN (0, 1)
+        ),
+        arrival_confirm_timeout_sec INTEGER NOT NULL DEFAULT 300 CHECK(
+            arrival_confirm_timeout_sec >= 10
+        ),
+        routine_overdue_threshold_sec INTEGER NOT NULL DEFAULT 900 CHECK(
+            routine_overdue_threshold_sec >= 30
+        ),
+        reminder_interval_sec INTEGER NOT NULL DEFAULT 180 CHECK(reminder_interval_sec >= 60),
+        max_reminders INTEGER NOT NULL DEFAULT 3 CHECK(max_reminders BETWEEN 1 AND 5),
+        auto_start_routine_on_confirmed_arrival INTEGER NOT NULL DEFAULT 1 CHECK(
+            auto_start_routine_on_confirmed_arrival IN (0, 1)
+        ),
+        auto_escalate_unconfirmed_arrival INTEGER NOT NULL DEFAULT 1 CHECK(
+            auto_escalate_unconfirmed_arrival IN (0, 1)
+        ),
+        auto_pause_blocked_routine INTEGER NOT NULL DEFAULT 1 CHECK(
+            auto_pause_blocked_routine IN (0, 1)
+        ),
+        allow_automatic_unlock INTEGER NOT NULL DEFAULT 0 CHECK(allow_automatic_unlock = 0),
+        notification_preferences_json TEXT NOT NULL CHECK(
+            json_valid(notification_preferences_json)
+        ),
+        device_permissions_json TEXT NOT NULL CHECK(json_valid(device_permissions_json)),
+        emergency_rules_json TEXT NOT NULL CHECK(json_valid(emergency_rules_json)),
+        privacy_mode TEXT NOT NULL DEFAULT 'ZERO_TRANSCRIPT',
+        session_retention_days INTEGER NOT NULL DEFAULT 30 CHECK(session_retention_days >= 1),
+        updated_at_utc TEXT NOT NULL,
+        updated_by TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS TASK_STEP_RULES (
+        step_id TEXT PRIMARY KEY REFERENCES TASK_STEPS(id) ON DELETE CASCADE,
+        depends_on_step_id TEXT REFERENCES TASK_STEPS(id) ON DELETE SET NULL,
+        requires_parent_confirmation INTEGER NOT NULL DEFAULT 0 CHECK(
+            requires_parent_confirmation IN (0, 1)
+        ),
+        overdue_after_sec INTEGER NOT NULL DEFAULT 900 CHECK(overdue_after_sec >= 30),
+        condition_type TEXT NOT NULL DEFAULT 'ALWAYS' CHECK(
+            condition_type IN (
+                'ALWAYS',
+                'ARRIVAL_CONFIRMED',
+                'PARENT_CONFIRMED',
+                'PREREQUISITE_COMPLETED'
+            )
+        ),
+        condition_value_json TEXT NOT NULL DEFAULT '{}' CHECK(json_valid(condition_value_json)),
+        updated_at_utc TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS INTELLIGENCE_DECISIONS (
+        id TEXT PRIMARY KEY,
+        session_id TEXT REFERENCES SESSIONS(id) ON DELETE SET NULL,
+        correlation_key TEXT NOT NULL,
+        decision_kind TEXT NOT NULL,
+        summary TEXT NOT NULL,
+        explanation TEXT NOT NULL,
+        evidence_json TEXT NOT NULL CHECK(json_valid(evidence_json)),
+        signals_json TEXT NOT NULL CHECK(json_valid(signals_json)),
+        outcome TEXT NOT NULL,
+        created_at_utc TEXT NOT NULL
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_intel_decisions_created
+        ON INTELLIGENCE_DECISIONS(created_at_utc DESC);
+    CREATE INDEX IF NOT EXISTS idx_intel_decisions_session
+        ON INTELLIGENCE_DECISIONS(session_id, created_at_utc DESC);
+
+    CREATE TABLE IF NOT EXISTS HOUSEHOLD_EXCEPTIONS (
+        id TEXT PRIMARY KEY,
+        dedup_key TEXT NOT NULL UNIQUE,
+        category TEXT NOT NULL CHECK(category IN ('ARRIVAL', 'ROUTINE', 'SYSTEM')),
+        code TEXT NOT NULL,
+        severity TEXT NOT NULL CHECK(severity IN ('INFO', 'WARNING', 'HIGH', 'CRITICAL')),
+        session_id TEXT REFERENCES SESSIONS(id) ON DELETE SET NULL,
+        entity_id TEXT,
+        step_id TEXT,
+        reason TEXT NOT NULL,
+        evidence_json TEXT NOT NULL CHECK(json_valid(evidence_json)),
+        recommended_action TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'OPEN' CHECK(
+            status IN ('OPEN', 'ACKNOWLEDGED', 'RESOLVED', 'DISMISSED')
+        ),
+        parent_notified INTEGER NOT NULL DEFAULT 0 CHECK(parent_notified IN (0, 1)),
+        detected_at_utc TEXT NOT NULL,
+        updated_at_utc TEXT NOT NULL,
+        resolved_at_utc TEXT,
+        resolved_by TEXT,
+        resolution_note TEXT
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_household_exceptions_status
+        ON HOUSEHOLD_EXCEPTIONS(status, severity, updated_at_utc DESC);
+
+    CREATE TABLE IF NOT EXISTS ORCHESTRATED_ACTIONS (
+        id TEXT PRIMARY KEY,
+        idempotency_key TEXT NOT NULL UNIQUE,
+        action_type TEXT NOT NULL CHECK(
+            action_type IN (
+                'START_ROUTINE',
+                'ISSUE_REMINDER',
+                'REQUEST_PARENT_CONFIRMATION',
+                'ESCALATE_UNCONFIRMED_ARRIVAL',
+                'RECORD_DEVICE_FAILURE',
+                'PAUSE_BLOCKED_ROUTINE',
+                'RESUME_AFTER_RECOVERY'
+            )
+        ),
+        trigger_condition TEXT NOT NULL,
+        supporting_evidence_json TEXT NOT NULL CHECK(json_valid(supporting_evidence_json)),
+        authorization_policy TEXT NOT NULL,
+        session_id TEXT REFERENCES SESSIONS(id) ON DELETE SET NULL,
+        step_id TEXT,
+        exception_id TEXT REFERENCES HOUSEHOLD_EXCEPTIONS(id) ON DELETE SET NULL,
+        status TEXT NOT NULL CHECK(
+            status IN ('PENDING_APPROVAL', 'EXECUTED', 'FAILED', 'REJECTED', 'SUPERSEDED')
+        ),
+        failure_reason TEXT,
+        created_at_utc TEXT NOT NULL,
+        executed_at_utc TEXT,
+        decided_by TEXT
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_orchestrated_actions_status
+        ON ORCHESTRATED_ACTIONS(status, created_at_utc DESC);
+    """
+
+
+def _build_v10_sql() -> str:
+    return """
+    CREATE TABLE IF NOT EXISTS SMART_DEVICES (
+        id TEXT PRIMARY KEY,
+        external_entity_id TEXT NOT NULL UNIQUE,
+        name TEXT NOT NULL,
+        room TEXT NOT NULL DEFAULT 'General',
+        device_type TEXT NOT NULL CHECK(
+            device_type IN ('LIGHT', 'SWITCH', 'PLUG', 'SENSOR', 'LOCK', 'CLIMATE', 'SCENE')
+        ),
+        provider TEXT NOT NULL CHECK(
+            provider IN ('HOME_ASSISTANT', 'MATTER', 'SIMULATOR')
+        ),
+        capabilities_json TEXT NOT NULL CHECK(json_valid(capabilities_json)),
+        online INTEGER NOT NULL DEFAULT 1 CHECK(online IN (0, 1)),
+        power_state TEXT NOT NULL DEFAULT 'unknown',
+        brightness_pct INTEGER CHECK(
+            brightness_pct IS NULL OR (brightness_pct >= 0 AND brightness_pct <= 100)
+        ),
+        color_temp_kelvin INTEGER CHECK(
+            color_temp_kelvin IS NULL OR (color_temp_kelvin >= 1800 AND color_temp_kelvin <= 6500)
+        ),
+        attributes_json TEXT NOT NULL DEFAULT '{}' CHECK(json_valid(attributes_json)),
+        parent_controllable INTEGER NOT NULL DEFAULT 1 CHECK(parent_controllable IN (0, 1)),
+        caregiver_controllable INTEGER NOT NULL DEFAULT 0 CHECK(caregiver_controllable IN (0, 1)),
+        automation_allowed INTEGER NOT NULL DEFAULT 1 CHECK(automation_allowed IN (0, 1)),
+        manual_override_active INTEGER NOT NULL DEFAULT 0 CHECK(manual_override_active IN (0, 1)),
+        manual_override_until_utc TEXT,
+        consecutive_failures INTEGER NOT NULL DEFAULT 0,
+        last_error_code TEXT,
+        last_error_detail TEXT,
+        last_communicated_utc TEXT NOT NULL,
+        updated_at_utc TEXT NOT NULL
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_smart_devices_room
+        ON SMART_DEVICES(room, device_type);
+
+    CREATE TABLE IF NOT EXISTS SMART_ROOM_PERMISSIONS (
+        room TEXT PRIMARY KEY,
+        automation_enabled INTEGER NOT NULL DEFAULT 1 CHECK(automation_enabled IN (0, 1)),
+        caregiver_control_allowed INTEGER NOT NULL DEFAULT 0 CHECK(
+            caregiver_control_allowed IN (0, 1)
+        ),
+        max_brightness_pct INTEGER NOT NULL DEFAULT 100 CHECK(
+            max_brightness_pct >= 1 AND max_brightness_pct <= 100
+        ),
+        emergency_override_allowed INTEGER NOT NULL DEFAULT 1 CHECK(
+            emergency_override_allowed IN (0, 1)
+        ),
+        updated_at_utc TEXT NOT NULL,
+        updated_by TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS SMART_AUTOMATION_RULES (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        trigger_type TEXT NOT NULL CHECK(
+            trigger_type IN (
+                'CHILD_ARRIVAL',
+                'NIGHT_ROUTINE',
+                'EMERGENCY',
+                'DEVICE_DISCONNECTED'
+            )
+        ),
+        target_room TEXT,
+        target_device_id TEXT REFERENCES SMART_DEVICES(id) ON DELETE CASCADE,
+        action_payload_json TEXT NOT NULL CHECK(json_valid(action_payload_json)),
+        enabled INTEGER NOT NULL DEFAULT 0 CHECK(enabled IN (0, 1)),
+        respect_manual_override INTEGER NOT NULL DEFAULT 1 CHECK(
+            respect_manual_override IN (0, 1)
+        ),
+        updated_at_utc TEXT NOT NULL,
+        updated_by TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS SMART_DEVICE_EVENTS (
+        id TEXT PRIMARY KEY,
+        device_id TEXT NOT NULL REFERENCES SMART_DEVICES(id) ON DELETE CASCADE,
+        event_type TEXT NOT NULL,
+        source TEXT NOT NULL,
+        summary TEXT NOT NULL,
+        details_json TEXT NOT NULL DEFAULT '{}' CHECK(json_valid(details_json)),
+        outcome TEXT NOT NULL CHECK(outcome IN ('OK', 'DENIED', 'FAILED', 'SKIPPED')),
+        created_at_utc TEXT NOT NULL
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_smart_device_events_created
+        ON SMART_DEVICE_EVENTS(created_at_utc DESC, device_id);
+    """
+
+
+def _build_v11_sql() -> str:
+    """Migration v11: Gmail verification, history sync, incoming events & notification log."""
+    return """
+    ALTER TABLE GMAIL_CONNECTIONS ADD COLUMN id TEXT;
+    ALTER TABLE GMAIL_CONNECTIONS ADD COLUMN account_email TEXT;
+    ALTER TABLE GMAIL_CONNECTIONS ADD COLUMN encrypted_access_token TEXT;
+    ALTER TABLE GMAIL_CONNECTIONS ADD COLUMN encrypted_refresh_token TEXT;
+    ALTER TABLE GMAIL_CONNECTIONS ADD COLUMN token_expiry TEXT;
+    ALTER TABLE GMAIL_CONNECTIONS ADD COLUMN granted_scopes TEXT;
+    ALTER TABLE GMAIL_CONNECTIONS ADD COLUMN last_history_id TEXT;
+    ALTER TABLE GMAIL_CONNECTIONS ADD COLUMN connection_status TEXT;
+    ALTER TABLE GMAIL_CONNECTIONS ADD COLUMN connected_at TEXT;
+
+    UPDATE GMAIL_CONNECTIONS
+    SET id = COALESCE(id, account_id),
+        granted_scopes = COALESCE(granted_scopes, granted_scope),
+        token_expiry = COALESCE(token_expiry, token_expires_at_utc),
+        connection_status = COALESCE(connection_status, status),
+        account_email = COALESCE(account_email, account_hint)
+    WHERE id IS NULL;
+
+    CREATE TABLE IF NOT EXISTS GMAIL_PROCESSED_MESSAGES (
+        id TEXT PRIMARY KEY,
+        account_id TEXT NOT NULL REFERENCES PARENT_ACCOUNTS(id) ON DELETE CASCADE,
+        gmail_message_id TEXT NOT NULL,
+        rfc_message_id TEXT,
+        sender TEXT NOT NULL,
+        recipient TEXT NOT NULL,
+        subject TEXT NOT NULL,
+        received_at TEXT NOT NULL,
+        sender_verified INTEGER NOT NULL CHECK(sender_verified IN (0, 1)),
+        processing_status TEXT NOT NULL CHECK(
+            processing_status IN (
+                'ACCEPTED',
+                'IGNORED_UNTRUSTED_SENDER',
+                'DUPLICATE_SKIPPED',
+                'INVALID_METADATA'
+            )
+        ),
+        urgency_level TEXT NOT NULL CHECK(urgency_level IN ('LOW', 'NORMAL', 'HIGH', 'CRITICAL')),
+        event_id TEXT NOT NULL UNIQUE,
+        processed_at TEXT NOT NULL
+    );
+
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_gmail_processed_unique_msg
+        ON GMAIL_PROCESSED_MESSAGES(account_id, gmail_message_id);
+
+    CREATE INDEX IF NOT EXISTS idx_gmail_processed_recent
+        ON GMAIL_PROCESSED_MESSAGES(account_id, processed_at DESC);
+
+    CREATE TABLE IF NOT EXISTS GMAIL_NOTIFICATION_LOG (
+        id TEXT PRIMARY KEY,
+        account_id TEXT NOT NULL REFERENCES PARENT_ACCOUNTS(id) ON DELETE CASCADE,
+        notification_type TEXT NOT NULL,
+        dedup_key TEXT NOT NULL,
+        recipient TEXT NOT NULL,
+        sender_email TEXT NOT NULL,
+        subject TEXT NOT NULL,
+        rfc_message_id TEXT NOT NULL,
+        gmail_message_id TEXT,
+        delivery_status TEXT NOT NULL CHECK(
+            delivery_status IN ('SENT', 'FAILED', 'SKIPPED_DUPLICATE', 'RATE_LIMITED')
+        ),
+        attempt_count INTEGER NOT NULL DEFAULT 1,
+        error_code TEXT,
+        error_detail TEXT,
+        sent_at TEXT NOT NULL
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_gmail_notifications_recent
+        ON GMAIL_NOTIFICATION_LOG(account_id, sent_at DESC);
+
+    CREATE TABLE IF NOT EXISTS GMAIL_TRUSTED_SENDERS (
+        id TEXT PRIMARY KEY,
+        account_id TEXT NOT NULL REFERENCES PARENT_ACCOUNTS(id) ON DELETE CASCADE,
+        email_address TEXT NOT NULL,
+        label TEXT NOT NULL DEFAULT '',
+        can_send_incoming INTEGER NOT NULL DEFAULT 1 CHECK(can_send_incoming IN (0, 1)),
+        can_receive_notifications INTEGER NOT NULL DEFAULT 1 CHECK(
+            can_receive_notifications IN (0, 1)
+        ),
+        added_by TEXT NOT NULL,
+        created_at_utc TEXT NOT NULL
+    );
+
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_gmail_trusted_unique
+        ON GMAIL_TRUSTED_SENDERS(account_id, email_address);
+    """
+
+
+def _build_v12_sql() -> str:
+    return """
+    CREATE TABLE IF NOT EXISTS INTEL_EXTRACTED_ITEMS (
+        id TEXT PRIMARY KEY,
+        dedup_fingerprint TEXT NOT NULL UNIQUE,
+        source_type TEXT NOT NULL CHECK(
+            source_type IN ('GMAIL', 'MANUAL', 'TASK', 'HOUSEHOLD', 'HOME_ASSISTANT')
+        ),
+        source_reference TEXT NOT NULL,
+        gmail_message_id TEXT,
+        sender TEXT,
+        sender_verified INTEGER NOT NULL DEFAULT 0 CHECK(sender_verified IN (0, 1)),
+        title TEXT NOT NULL,
+        description TEXT NOT NULL,
+        record_type TEXT NOT NULL CHECK(
+            record_type IN (
+                'BIRTHDAY',
+                'DEADLINE',
+                'APPOINTMENT',
+                'EVENT',
+                'PAYMENT_DUE',
+                'RENEWAL',
+                'TASK',
+                'REMINDER'
+            )
+        ),
+        event_category TEXT NOT NULL,
+        event_date_local TEXT,
+        event_time_local TEXT,
+        deadline_local TEXT,
+        date_uncertain INTEGER NOT NULL DEFAULT 0 CHECK(date_uncertain IN (0, 1)),
+        ambiguity_reason TEXT,
+        priority TEXT NOT NULL DEFAULT 'NORMAL' CHECK(
+            priority IN ('LOW', 'NORMAL', 'HIGH', 'CRITICAL')
+        ),
+        confidence REAL NOT NULL DEFAULT 0.5,
+        verification_status TEXT NOT NULL DEFAULT 'PENDING_CONFIRMATION' CHECK(
+            verification_status IN (
+                'PENDING_CONFIRMATION',
+                'CONFIRMED',
+                'REJECTED',
+                'CONVERTED'
+            )
+        ),
+        converted_target_type TEXT,
+        converted_target_id TEXT,
+        created_at_utc TEXT NOT NULL,
+        updated_at_utc TEXT NOT NULL,
+        reviewed_at_utc TEXT
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_intel_items_status_date
+        ON INTEL_EXTRACTED_ITEMS(verification_status, event_date_local, deadline_local);
+
+    CREATE TABLE IF NOT EXISTS INTEL_REMINDER_PREFERENCES (
+        account_id TEXT PRIMARY KEY REFERENCES PARENT_ACCOUNTS(id) ON DELETE CASCADE,
+        deadline_lead_hours INTEGER NOT NULL DEFAULT 24 CHECK(
+            deadline_lead_hours BETWEEN 1 AND 336
+        ),
+        birthday_lead_days INTEGER NOT NULL DEFAULT 7 CHECK(birthday_lead_days BETWEEN 1 AND 60),
+        appointment_lead_hours INTEGER NOT NULL DEFAULT 12 CHECK(
+            appointment_lead_hours BETWEEN 1 AND 168
+        ),
+        overdue_alerts_enabled INTEGER NOT NULL DEFAULT 1 CHECK(overdue_alerts_enabled IN (0, 1)),
+        birthday_prep_suggestions_enabled INTEGER NOT NULL DEFAULT 1 CHECK(
+            birthday_prep_suggestions_enabled IN (0, 1)
+        ),
+        email_notifications_enabled INTEGER NOT NULL DEFAULT 0 CHECK(
+            email_notifications_enabled IN (0, 1)
+        ),
+        quiet_hours_start_hhmm TEXT NOT NULL DEFAULT '21:30',
+        quiet_hours_end_hhmm TEXT NOT NULL DEFAULT '07:00',
+        updated_at_utc TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS INTEL_NOTIFICATION_DEDUP (
+        dedup_key TEXT PRIMARY KEY,
+        category TEXT NOT NULL,
+        reference_id TEXT NOT NULL,
+        channel TEXT NOT NULL,
+        dispatched_at_utc TEXT NOT NULL
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_intel_notif_dedup_time
+        ON INTEL_NOTIFICATION_DEDUP(dispatched_at_utc DESC);
+    """
+
+
+def _build_v13_sql() -> str:
+    """Extend tasks, important dates, and extracted items for Life Planner."""
+    return """
+    ALTER TABLE HOUSEHOLD_CHORES ADD COLUMN description TEXT;
+    ALTER TABLE HOUSEHOLD_CHORES ADD COLUMN priority TEXT NOT NULL DEFAULT 'NORMAL' CHECK(
+        priority IN ('LOW', 'NORMAL', 'HIGH', 'CRITICAL')
+    );
+    ALTER TABLE HOUSEHOLD_CHORES ADD COLUMN category TEXT NOT NULL DEFAULT 'HOUSEHOLD';
+    ALTER TABLE HOUSEHOLD_CHORES ADD COLUMN task_audience TEXT NOT NULL DEFAULT 'ADULT' CHECK(
+        task_audience IN ('ADULT', 'KID')
+    );
+    ALTER TABLE HOUSEHOLD_CHORES ADD COLUMN source_type TEXT NOT NULL DEFAULT 'MANUAL';
+    ALTER TABLE HOUSEHOLD_CHORES ADD COLUMN source_reference TEXT;
+
+    ALTER TABLE IMPORTANT_DATES ADD COLUMN event_time_local TEXT;
+    ALTER TABLE IMPORTANT_DATES ADD COLUMN location TEXT;
+    ALTER TABLE IMPORTANT_DATES ADD COLUMN description TEXT;
+    ALTER TABLE IMPORTANT_DATES ADD COLUMN source_type TEXT NOT NULL DEFAULT 'MANUAL';
+    ALTER TABLE IMPORTANT_DATES ADD COLUMN source_reference TEXT;
+
+    ALTER TABLE INTEL_EXTRACTED_ITEMS ADD COLUMN original_subject TEXT;
+    ALTER TABLE INTEL_EXTRACTED_ITEMS ADD COLUMN location TEXT;
+    """
+
+
+def _build_v14_sql() -> str:
+    """Create Home Assistant automation rules, verification executions, and safety acks."""
+    return """
+    CREATE TABLE IF NOT EXISTS HA_AUTOMATION_RULES (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        purpose TEXT NOT NULL DEFAULT 'ROOM_COMFORT',
+        trigger_type TEXT NOT NULL CHECK(
+            trigger_type IN (
+                'ARRIVAL_CONFIRMED',
+                'BEDTIME',
+                'DEPARTURE',
+                'ROOM_TEMP_HIGH',
+                'ROOM_TEMP_LOW',
+                'SCHEDULED',
+                'MANUAL'
+            )
+        ),
+        target_entity_id TEXT NOT NULL,
+        target_room TEXT NOT NULL DEFAULT 'Home',
+        action_domain TEXT NOT NULL CHECK(
+            action_domain IN ('climate', 'light', 'switch', 'lock', 'notification')
+        ),
+        action_name TEXT NOT NULL,
+        action_params_json TEXT NOT NULL DEFAULT '{}',
+        conditions_json TEXT NOT NULL DEFAULT '{}',
+        enabled INTEGER NOT NULL DEFAULT 0 CHECK(enabled IN (0, 1)),
+        require_parent_auth INTEGER NOT NULL DEFAULT 1 CHECK(require_parent_auth IN (0, 1)),
+        cooldown_seconds INTEGER NOT NULL DEFAULT 300 CHECK(
+            cooldown_seconds BETWEEN 30 AND 86400
+        ),
+        notify_on_execution INTEGER NOT NULL DEFAULT 1 CHECK(notify_on_execution IN (0, 1)),
+        notify_on_failure INTEGER NOT NULL DEFAULT 1 CHECK(notify_on_failure IN (0, 1)),
+        verification_method TEXT NOT NULL DEFAULT 'HA_STATE_READBACK',
+        last_executed_at_utc TEXT,
+        last_outcome TEXT CHECK(
+            last_outcome IS NULL OR last_outcome IN (
+                'COMMAND_ACCEPTED',
+                'STATE_CHANGED',
+                'STATE_VERIFIED',
+                'VERIFICATION_FAILED',
+                'VERIFICATION_UNAVAILABLE',
+                'SKIPPED_COOLDOWN',
+                'SKIPPED_SCHEDULE',
+                'SKIPPED_UNAVAILABLE',
+                'SKIPPED_POLICY',
+                'FAILED'
+            )
+        ),
+        last_error_detail TEXT,
+        updated_at_utc TEXT NOT NULL,
+        updated_by TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS HA_AUTOMATION_EXECUTIONS (
+        id TEXT PRIMARY KEY,
+        rule_id TEXT REFERENCES HA_AUTOMATION_RULES(id) ON DELETE SET NULL,
+        trigger_source TEXT NOT NULL,
+        target_entity_id TEXT NOT NULL,
+        action_domain TEXT NOT NULL,
+        action_name TEXT NOT NULL,
+        params_json TEXT NOT NULL DEFAULT '{}',
+        verification_stage TEXT NOT NULL CHECK(
+            verification_stage IN (
+                'COMMAND_ACCEPTED',
+                'STATE_CHANGED',
+                'STATE_VERIFIED',
+                'VERIFICATION_FAILED',
+                'VERIFICATION_UNAVAILABLE',
+                'SKIPPED',
+                'FAILED'
+            )
+        ),
+        verified INTEGER NOT NULL DEFAULT 0 CHECK(verified IN (0, 1)),
+        detail TEXT NOT NULL,
+        actor_id TEXT NOT NULL,
+        executed_at_utc TEXT NOT NULL
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_ha_auto_exec_time
+        ON HA_AUTOMATION_EXECUTIONS(executed_at_utc DESC);
+    CREATE INDEX IF NOT EXISTS idx_ha_auto_exec_rule
+        ON HA_AUTOMATION_EXECUTIONS(rule_id, executed_at_utc DESC);
+
+    CREATE TABLE IF NOT EXISTS HA_SAFETY_ACKNOWLEDGEMENTS (
+        alert_key TEXT PRIMARY KEY,
+        entity_id TEXT NOT NULL,
+        alert_code TEXT NOT NULL,
+        severity TEXT NOT NULL CHECK(severity IN ('INFO', 'WARNING', 'HIGH', 'CRITICAL')),
+        status TEXT NOT NULL CHECK(status IN ('ACTIVE', 'ACKNOWLEDGED', 'RESOLVED')),
+        acknowledged_by TEXT,
+        acknowledged_at_utc TEXT,
+        note TEXT,
+        updated_at_utc TEXT NOT NULL
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_ha_safety_ack_status
+        ON HA_SAFETY_ACKNOWLEDGEMENTS(status, updated_at_utc DESC);
+    """
+
+
+def _build_v15_sql() -> str:
+    """Expand HA automation execution lifecycle stages cleanly while preserving history."""
+    return """
+    CREATE TABLE HA_AUTOMATION_RULES_V15 (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        purpose TEXT NOT NULL DEFAULT 'ROOM_COMFORT',
+        trigger_type TEXT NOT NULL CHECK(
+            trigger_type IN (
+                'ARRIVAL_CONFIRMED',
+                'BEDTIME',
+                'DEPARTURE',
+                'ROOM_TEMP_HIGH',
+                'ROOM_TEMP_LOW',
+                'SCHEDULED',
+                'MANUAL'
+            )
+        ),
+        target_entity_id TEXT NOT NULL,
+        target_room TEXT NOT NULL DEFAULT 'Home',
+        action_domain TEXT NOT NULL CHECK(
+            action_domain IN ('climate', 'light', 'switch', 'lock', 'notification')
+        ),
+        action_name TEXT NOT NULL,
+        action_params_json TEXT NOT NULL DEFAULT '{}',
+        conditions_json TEXT NOT NULL DEFAULT '{}',
+        enabled INTEGER NOT NULL DEFAULT 0 CHECK(enabled IN (0, 1)),
+        require_parent_auth INTEGER NOT NULL DEFAULT 1 CHECK(require_parent_auth IN (0, 1)),
+        cooldown_seconds INTEGER NOT NULL DEFAULT 300 CHECK(
+            cooldown_seconds BETWEEN 30 AND 86400
+        ),
+        notify_on_execution INTEGER NOT NULL DEFAULT 1 CHECK(notify_on_execution IN (0, 1)),
+        notify_on_failure INTEGER NOT NULL DEFAULT 1 CHECK(notify_on_failure IN (0, 1)),
+        verification_method TEXT NOT NULL DEFAULT 'HA_STATE_READBACK',
+        last_executed_at_utc TEXT,
+        last_outcome TEXT CHECK(
+            last_outcome IS NULL OR last_outcome IN (
+                'COMMAND_ACCEPTED',
+                'EXECUTION_STARTED',
+                'EXECUTION_COMPLETED',
+                'STATE_CHANGED',
+                'STATE_VERIFIED',
+                'VERIFICATION_FAILED',
+                'VERIFICATION_UNAVAILABLE',
+                'EXECUTION_FAILED',
+                'SKIPPED_COOLDOWN',
+                'SKIPPED_SCHEDULE',
+                'SKIPPED_UNAVAILABLE',
+                'SKIPPED_POLICY',
+                'FAILED'
+            )
+        ),
+        last_error_detail TEXT,
+        updated_at_utc TEXT NOT NULL,
+        updated_by TEXT NOT NULL
+    );
+    INSERT INTO HA_AUTOMATION_RULES_V15 SELECT * FROM HA_AUTOMATION_RULES;
+
+    CREATE TABLE HA_AUTOMATION_EXECUTIONS_V15 (
+        id TEXT PRIMARY KEY,
+        rule_id TEXT REFERENCES HA_AUTOMATION_RULES_V15(id) ON DELETE SET NULL,
+        trigger_source TEXT NOT NULL,
+        target_entity_id TEXT NOT NULL,
+        action_domain TEXT NOT NULL,
+        action_name TEXT NOT NULL,
+        params_json TEXT NOT NULL DEFAULT '{}',
+        verification_stage TEXT NOT NULL CHECK(
+            verification_stage IN (
+                'COMMAND_ACCEPTED',
+                'EXECUTION_STARTED',
+                'EXECUTION_COMPLETED',
+                'STATE_CHANGED',
+                'STATE_VERIFIED',
+                'VERIFICATION_FAILED',
+                'VERIFICATION_UNAVAILABLE',
+                'EXECUTION_FAILED',
+                'SKIPPED',
+                'FAILED'
+            )
+        ),
+        verified INTEGER NOT NULL DEFAULT 0 CHECK(verified IN (0, 1)),
+        detail TEXT NOT NULL,
+        actor_id TEXT NOT NULL,
+        executed_at_utc TEXT NOT NULL
+    );
+    INSERT INTO HA_AUTOMATION_EXECUTIONS_V15 SELECT * FROM HA_AUTOMATION_EXECUTIONS;
+
+    DROP TABLE HA_AUTOMATION_EXECUTIONS;
+    DROP TABLE HA_AUTOMATION_RULES;
+
+    ALTER TABLE HA_AUTOMATION_RULES_V15 RENAME TO HA_AUTOMATION_RULES;
+    ALTER TABLE HA_AUTOMATION_EXECUTIONS_V15 RENAME TO HA_AUTOMATION_EXECUTIONS;
+
+    CREATE INDEX IF NOT EXISTS idx_ha_auto_exec_time
+        ON HA_AUTOMATION_EXECUTIONS(executed_at_utc DESC);
+    CREATE INDEX IF NOT EXISTS idx_ha_auto_exec_rule
+        ON HA_AUTOMATION_EXECUTIONS(rule_id, executed_at_utc DESC);
+    """
+
+
+def _build_v16_sql() -> str:
+    return """
+    CREATE TABLE IF NOT EXISTS AUTH_SESSIONS (
+        session_id_hash TEXT PRIMARY KEY,
+        account_id TEXT NOT NULL REFERENCES PARENT_ACCOUNTS(id) ON DELETE CASCADE,
+        username TEXT NOT NULL,
+        role TEXT NOT NULL,
+        csrf_token TEXT NOT NULL,
+        created_at_epoch_sec REAL NOT NULL,
+        last_seen_at_epoch_sec REAL NOT NULL,
+        step_up_at_epoch_sec REAL,
+        totp_enrollment_pending INTEGER NOT NULL DEFAULT 0 CHECK(
+            totp_enrollment_pending IN (0, 1)
+        )
+    );
+    CREATE INDEX IF NOT EXISTS idx_auth_sessions_account
+        ON AUTH_SESSIONS(account_id);
+    """
+
+
 MIGRATIONS: tuple[Migration, ...] = (
     Migration(
         version=1,
@@ -1078,6 +1728,46 @@ MIGRATIONS: tuple[Migration, ...] = (
         version=8,
         name="0008_occurrence_based_task_lifecycle",
         sql=_build_v8_sql(),
+    ),
+    Migration(
+        version=9,
+        name="0009_contextual_intelligence_and_policies",
+        sql=_build_v9_sql(),
+    ),
+    Migration(
+        version=10,
+        name="0010_smart_home_devices_and_automation",
+        sql=_build_v10_sql(),
+    ),
+    Migration(
+        version=11,
+        name="0011_gmail_exact_flows_and_notifications",
+        sql=_build_v11_sql(),
+    ),
+    Migration(
+        version=12,
+        name="0012_unified_intelligence_hub",
+        sql=_build_v12_sql(),
+    ),
+    Migration(
+        version=13,
+        name="0013_life_planner_extensions",
+        sql=_build_v13_sql(),
+    ),
+    Migration(
+        version=14,
+        name="0014_smart_home_intelligence_workflows",
+        sql=_build_v14_sql(),
+    ),
+    Migration(
+        version=15,
+        name="0015_execution_lifecycle_stages",
+        sql=_build_v15_sql(),
+    ),
+    Migration(
+        version=16,
+        name="0016_persistent_auth_sessions",
+        sql=_build_v16_sql(),
     ),
 )
 

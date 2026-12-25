@@ -27,11 +27,40 @@ export interface HomeguardGuideDrawerProps {
   onTogglePresentationMode: (next: boolean) => void;
 }
 
-const DEFAULT_SUGGESTIONS: Record<DashboardTab, string[]> = {
+const DEFAULT_SUGGESTIONS: Partial<Record<DashboardTab, string[]>> = {
+  overview: [
+    "What is happening in my home right now?",
+    "Is the front door locked?",
+    "Does anything need my attention?",
+  ],
+  security: [
+    "Why does unlocking require explicit parent confirmation?",
+    "What do door unclosed and Keypad Vision alerts mean?",
+  ],
+  environment: [
+    "How do AC temperature limits and wake-up work?",
+    "Which rooms are warm or using AC power right now?",
+  ],
+  safety: [
+    "How is emergency acknowledgement different from clearance?",
+    "Why are critical safety alerts never silently suppressed?",
+  ],
+  automations: [
+    "How are Home Assistant automations verified against real hardware?",
+    "Why are automated door unlocks permanently blocked?",
+  ],
+  devices: [
+    "Why are unavailable devices retained cleanly instead of faked?",
+    "How does entity allowlisting protect physical controls?",
+  ],
   home: [
     "Explain this dashboard to a first-time user.",
     "Why does parent verification happen here?",
     "What happens if the door adapter disconnects?",
+  ],
+  smart_home: [
+    "How do Home Assistant devices connect locally?",
+    "How do parent overrides protect room controls?",
   ],
   routine: [
     "Show me how a completed routine is recorded.",
@@ -46,17 +75,8 @@ const DEFAULT_SUGGESTIONS: Record<DashboardTab, string[]> = {
     "What happens when Home Assistant or SwitchBot disconnects?",
     "How does this work?",
   ],
-  resources: [
-    "How are low-stock and recurring groceries tracked locally?",
-    "How does this work?",
-  ],
   companion: [
     "How does local Ollama + Qwen work without cloud AI?",
-    "How does this work?",
-  ],
-  safety: [
-    "How is emergency acknowledgement different from clearance?",
-    "Why does Help pause reminders safely?",
     "How does this work?",
   ],
   activity: [
@@ -97,7 +117,7 @@ export function HomeguardGuideDrawer({
   const latestAssistant = [...messages].reverse().find((m) => m.role === "assistant")?.meta;
   const suggestions = latestAssistant?.suggested_questions?.length
     ? latestAssistant.suggested_questions
-    : DEFAULT_SUGGESTIONS[activeTab];
+    : (DEFAULT_SUGGESTIONS[activeTab] ?? DEFAULT_SUGGESTIONS.overview ?? []);
 
   if (!open) {
     return (

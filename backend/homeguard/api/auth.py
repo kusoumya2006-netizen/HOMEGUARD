@@ -14,6 +14,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from homeguard.config.logging import log_diagnostic
 from homeguard.config.settings import HomeguardSettings
 from homeguard.domain.enums import Role
+from homeguard.experience.public_demo import DEMO_SESSION_COOKIE_NAME, PublicDemoManager
 from homeguard.persistence.auth_repository import AuthRepository, ParentAccountRecord
 from homeguard.persistence.errors import PersistenceError
 from homeguard.security.dependencies import (
@@ -27,6 +28,7 @@ from homeguard.security.dependencies import (
 from homeguard.security.passwords import hash_password, verify_password
 from homeguard.security.rbac import PermissionDomain
 from homeguard.security.sessions import (
+    CSRF_HEADER_NAME,
     SESSION_COOKIE_NAME,
     AuthSession,
     AuthSessionStore,
@@ -186,6 +188,7 @@ class AuthSessionResponse(BaseModel):
     totp_enrollment_pending: bool = False
     totp_status: TotpStatusValue = "NOT_ENROLLED"
     caregiver_accounts_enabled: bool
+    is_demo: bool = False
 
 
 class AccountSummaryResponse(BaseModel):
@@ -355,11 +358,19 @@ async def login(
     response.set_cookie(
         key=SESSION_COOKIE_NAME,
         value=session.session_id,
+        max_age=int(settings.security.session_max_lifetime_sec),
         httponly=True,
         samesite=cookie_samesite,
         secure=cookie_secure,
         path="/",
     )
+    if request.cookies.get(DEMO_SESSION_COOKIE_NAME):
+        response.delete_cookie(
+            key=DEMO_SESSION_COOKIE_NAME,
+            path="/",
+            samesite=cookie_samesite,
+            secure=cookie_secure,
+        )
     await asyncio.to_thread(
         _audit_auth_event,
         repo,
@@ -375,7 +386,12 @@ async def login(
         logger,
         logging.INFO,
         "security_audit",
-        fields={"outcome": "succeeded"},
+        fields={
+            "outcome": "succeeded",
+            "method": request.method,
+            "path": request.url.path,
+            "status_code": status.HTTP_200_OK,
+        },
     )
     return AuthSessionResponse(
         account_id=account.id,
@@ -388,6 +404,128 @@ async def login(
         totp_enrollment_pending=enrollment_pending,
         totp_status=_compute_totp_status(account, pending_store),
         caregiver_accounts_enabled=settings.caregiver_policy.caregiver_accounts_enabled,
+        is_demo=session.is_demo,
+    )
+
+
+@router.post("/demo", response_model=AuthSessionResponse)
+async def start_public_demo(
+    request: Request,
+    response: Response,
+) -> AuthSessionResponse:
+    """Launch an isolated ephemeral demo session with sample data and no real credentials."""
+    manager = getattr(request.app.state, "public_demo_manager", None)
+    if not isinstance(manager, PublicDemoManager):
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Interactive demo mode is currently unavailable.",
+        )
+    settings: HomeguardSettings = request.app.state.settings
+    existing_demo_id = request.cookies.get(DEMO_SESSION_COOKIE_NAME)
+    sandbox, demo_session = await manager.start_or_reset_demo(
+        existing_demo_id=existing_demo_id,
+    )
+    cookie_samesite, cookie_secure = _resolve_session_cookie_attrs(request, settings)
+    response.set_cookie(
+        key=DEMO_SESSION_COOKIE_NAME,
+        value=sandbox.demo_id,
+        httponly=True,
+        samesite=cookie_samesite,
+        secure=cookie_secure,
+        path="/",
+    )
+    response.set_cookie(
+        key=SESSION_COOKIE_NAME,
+        value=demo_session.session_id,
+        httponly=True,
+        samesite=cookie_samesite,
+        secure=cookie_secure,
+        path="/",
+    )
+    return AuthSessionResponse(
+        account_id=demo_session.account_id,
+        username=demo_session.username,
+        role=demo_session.role,
+        csrf_token=demo_session.csrf_token,
+        step_up_valid=True,
+        totp_enabled=False,
+        totp_required=False,
+        totp_enrollment_pending=False,
+        totp_status="NOT_ENROLLED",
+        caregiver_accounts_enabled=settings.caregiver_policy.caregiver_accounts_enabled,
+        is_demo=True,
+    )
+
+
+@router.post("/demo/reset", response_model=AuthSessionResponse)
+async def reset_public_demo(
+    request: Request,
+    response: Response,
+) -> AuthSessionResponse:
+    """Reset the active isolated demo session back to initial seeded state."""
+    manager = getattr(request.app.state, "public_demo_manager", None)
+    if not isinstance(manager, PublicDemoManager):
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Interactive demo mode is currently unavailable.",
+        )
+    demo_id = request.cookies.get(DEMO_SESSION_COOKIE_NAME)
+    existing = manager.get_demo(demo_id)
+    if existing is None:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Active demo session required.",
+        )
+    inner_store: AuthSessionStore | None = getattr(
+        existing.demo_app.state,
+        "auth_session_store",
+        None,
+    )
+    inner_cookie = request.cookies.get(SESSION_COOKIE_NAME)
+    inner_session = inner_store.get_valid_session(inner_cookie) if inner_store else None
+    csrf_header = request.headers.get(CSRF_HEADER_NAME)
+    if (
+        inner_store is None
+        or inner_session is None
+        or not inner_session.is_demo
+        or not inner_store.validate_csrf(inner_session, csrf_header)
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Missing or invalid CSRF token.",
+        )
+
+    settings: HomeguardSettings = request.app.state.settings
+    sandbox, demo_session = await manager.start_or_reset_demo(existing_demo_id=demo_id)
+    cookie_samesite, cookie_secure = _resolve_session_cookie_attrs(request, settings)
+    response.set_cookie(
+        key=DEMO_SESSION_COOKIE_NAME,
+        value=sandbox.demo_id,
+        httponly=True,
+        samesite=cookie_samesite,
+        secure=cookie_secure,
+        path="/",
+    )
+    response.set_cookie(
+        key=SESSION_COOKIE_NAME,
+        value=demo_session.session_id,
+        httponly=True,
+        samesite=cookie_samesite,
+        secure=cookie_secure,
+        path="/",
+    )
+    return AuthSessionResponse(
+        account_id=demo_session.account_id,
+        username=demo_session.username,
+        role=demo_session.role,
+        csrf_token=demo_session.csrf_token,
+        step_up_valid=True,
+        totp_enabled=False,
+        totp_required=False,
+        totp_enrollment_pending=False,
+        totp_status="NOT_ENROLLED",
+        caregiver_accounts_enabled=settings.caregiver_policy.caregiver_accounts_enabled,
+        is_demo=True,
     )
 
 
@@ -466,6 +604,7 @@ async def step_up(
         totp_enrollment_pending=session.totp_enrollment_pending,
         totp_status=_compute_totp_status(account, pending_store),
         caregiver_accounts_enabled=settings.caregiver_policy.caregiver_accounts_enabled,
+        is_demo=session.is_demo,
     )
 
 
@@ -500,6 +639,18 @@ async def logout(
         outcome="OK",
         detail_flag="logout",
     )
+    log_diagnostic(
+        logger,
+        logging.INFO,
+        "security_audit",
+        fields={
+            "outcome": "succeeded",
+            "error_code": "AUTH_LOGOUT",
+            "method": request.method,
+            "path": request.url.path,
+            "status_code": status.HTTP_200_OK,
+        },
+    )
     return {"status": "logged_out"}
 
 
@@ -531,6 +682,7 @@ async def get_me(
         totp_enrollment_pending=session.totp_enrollment_pending,
         totp_status=_compute_totp_status(account, pending_store),
         caregiver_accounts_enabled=settings.caregiver_policy.caregiver_accounts_enabled,
+        is_demo=session.is_demo,
     )
 
 
@@ -655,7 +807,12 @@ async def remove_account(
         logger,
         logging.INFO,
         "security_audit",
-        fields={"outcome": "succeeded"},
+        fields={
+            "outcome": "succeeded",
+            "method": request.method,
+            "path": request.url.path,
+            "status_code": status.HTTP_200_OK,
+        },
     )
     return RemoveAccountResponse(
         account_id=removed_account.id,

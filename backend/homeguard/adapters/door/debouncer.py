@@ -35,7 +35,7 @@ class ContactDebouncer:
             )
         self._debounce_ms = debounce_ms
         self._monotonic_ns_fn = monotonic_ns_fn
-        self._last_contact_ms: dict[tuple[str, str], float] = {}
+        self._last_contact_ms: dict[tuple[str, str, str], float] = {}
 
     @property
     def debounce_ms(self) -> int:
@@ -52,7 +52,8 @@ class ContactDebouncer:
             if now_ms is not None
             else self._monotonic_ns_fn() / 1_000_000.0
         )
-        key = (event.source_adapter, event.door_id)
+        channel = "lock" if event.event_type == DoorEventType.LOCK_CHANGED else "contact"
+        key = (event.source_adapter, event.door_id, channel)
         previous_ms = self._last_contact_ms.get(key)
         if previous_ms is not None and (current_ms - previous_ms) < float(self._debounce_ms):
             return False

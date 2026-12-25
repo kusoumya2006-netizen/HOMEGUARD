@@ -1,13 +1,20 @@
 import { useState } from "react";
 import { describeAuditEvent, formatLocalTime } from "./formatters.ts";
-import type { AuditLogSummary, LiveStreamEventItem, ParentAuthSession } from "./types.ts";
+import type {
+  AuditLogSummary,
+  ContextEvaluationSummaryView,
+  LiveStreamEventItem,
+  ParentAuthSession,
+} from "./types.ts";
 
 export interface ActivityViewProps {
   authSession: ParentAuthSession;
   auditLogs: AuditLogSummary[];
   liveEvents: LiveStreamEventItem[];
+  intelligenceContext?: ContextEvaluationSummaryView | null;
   busy: boolean;
   onRefresh: () => void;
+  onEvaluateIntelligence?: () => void;
   onStepUp: (password: string, totpCode: string) => void;
 }
 
@@ -17,8 +24,10 @@ export function ActivityView({
   authSession,
   auditLogs,
   liveEvents,
+  intelligenceContext = null,
   busy,
   onRefresh,
+  onEvaluateIntelligence,
   onStepUp,
 }: ActivityViewProps) {
   const [filter, setFilter] = useState<CategoryFilter>("all");
@@ -167,6 +176,73 @@ export function ActivityView({
           </ul>
         )}
       </section>
+
+      {intelligenceContext ? (
+        <section className="hg-card" aria-label="Correlated intelligence decisions and actions">
+          <div className="hg-card-header">
+            <div>
+              <p className="hg-eyebrow">Explainable Intelligence</p>
+              <h2 className="hg-card-title">Correlated decisions &amp; orchestrated actions</h2>
+            </div>
+            {onEvaluateIntelligence ? (
+              <button
+                type="button"
+                className="hg-btn hg-btn-ghost"
+                disabled={busy}
+                onClick={onEvaluateIntelligence}
+              >
+                Evaluate context now
+              </button>
+            ) : null}
+          </div>
+
+          <p className="hg-muted">{intelligenceContext.correlation.explanation}</p>
+
+          {intelligenceContext.recent_decisions.length > 0 ? (
+            <ul className="hg-timeline" style={{ marginTop: "0.75rem" }}>
+              {intelligenceContext.recent_decisions.slice(0, 8).map((dec) => (
+                <li key={dec.id} className="hg-timeline-item">
+                  <div className="hg-timeline-top">
+                    <strong>{dec.summary}</strong>
+                    <span className="hg-badge">{dec.outcome}</span>
+                  </div>
+                  <div className="hg-small">{dec.explanation}</div>
+                  <div className="hg-small">
+                    {formatLocalTime(dec.created_at_utc)} · {dec.decision_kind}
+                  </div>
+                </li>
+              ))}
+            </ul>
+          ) : null}
+
+          {intelligenceContext.recent_actions.length > 0 ? (
+            <ul className="hg-timeline" style={{ marginTop: "0.75rem" }}>
+              {intelligenceContext.recent_actions.slice(0, 8).map((act) => (
+                <li key={act.id} className="hg-timeline-item">
+                  <div className="hg-timeline-top">
+                    <strong>{act.action_type}</strong>
+                    <span
+                      className={
+                        act.status === "EXECUTED"
+                          ? "hg-badge hg-badge-ok"
+                          : act.status === "PENDING_APPROVAL"
+                            ? "hg-badge hg-badge-warn"
+                            : "hg-badge"
+                      }
+                    >
+                      {act.status}
+                    </span>
+                  </div>
+                  <div className="hg-small">
+                    Trigger: {act.trigger_condition} · Policy: {act.authorization_policy}
+                    {act.decided_by ? ` · Decided by ${act.decided_by}` : ""}
+                  </div>
+                </li>
+              ))}
+            </ul>
+          ) : null}
+        </section>
+      ) : null}
 
       {liveEvents.length > 0 ? (
         <section className="hg-card" aria-label="Recent real-time household updates">

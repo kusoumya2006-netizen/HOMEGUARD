@@ -1,0 +1,99 @@
+# HOMEGUARD AI — Local Development Home Assistant Configuration
+# Reproducible loopback-only Home Assistant Core config for SwitchBot PoC.
+# Copy or deploy to an isolated config directory (e.g. local_ha_data/).
+# Never store long-lived access tokens or credentials in this file.
+
+homeassistant:
+  name: HOMEGUARD Local Dev
+  unit_system: metric
+  time_zone: Asia/Tokyo
+
+http:
+  server_host: 127.0.0.1
+  server_port: 8123
+
+api:
+websocket_api:
+frontend:
+config:
+
+recorder:
+  db_url: sqlite:///home-assistant_v2.db
+
+# Simulated SwitchBot Lock Ultra state helpers (driven locally, clearly marked SIMULATED_SWITCHBOT)
+input_select:
+  switchbot_lock_ultra_state:
+    name: SwitchBot Lock Ultra State (Simulated)
+    options:
+      - locked
+      - unlocked
+    initial: locked
+  switchbot_lock_ultra_availability:
+    name: SwitchBot Lock Ultra Availability (Simulated)
+    options:
+      - online
+      - unavailable
+      - reconnecting
+    initial: online
+
+input_number:
+  switchbot_lock_ultra_battery:
+    name: SwitchBot Lock Ultra Battery (Simulated)
+    min: 0
+    max: 100
+    step: 1
+    initial: 92
+    unit_of_measurement: "%"
+
+input_boolean:
+  front_door_contact_open:
+    name: Front Door Contact Sensor (Simulated)
+    initial: false
+
+template:
+  - lock:
+      - name: "Front Door SwitchBot Lock Ultra (Simulated)"
+        unique_id: homeguard_sim_switchbot_lock_ultra
+        state: "{{ is_state('input_select.switchbot_lock_ultra_state', 'locked') }}"
+        availability: "{{ is_state('input_select.switchbot_lock_ultra_availability', 'online') }}"
+        lock:
+          - action: input_select.select_option
+            target:
+              entity_id: input_select.switchbot_lock_ultra_state
+            data:
+              option: locked
+        unlock:
+          - action: input_select.select_option
+            target:
+              entity_id: input_select.switchbot_lock_ultra_state
+            data:
+              option: unlocked
+        attributes:
+          source: "SIMULATED_SWITCHBOT"
+          simulated: "true"
+          device_model: "SwitchBot Lock Ultra"
+          device_id: "sim-switchbot-lock-ultra-1"
+          battery_level: "{{ states('input_number.switchbot_lock_ultra_battery') | int(0) }}"
+          availability_state: "{{ states('input_select.switchbot_lock_ultra_availability') }}"
+
+  - binary_sensor:
+      - name: "Front Door Contact (Simulated)"
+        unique_id: homeguard_sim_front_door_contact
+        device_class: door
+        state: "{{ is_state('input_boolean.front_door_contact_open', 'on') }}"
+        availability: "{{ not is_state('input_select.switchbot_lock_ultra_availability', 'unavailable') }}"
+        attributes:
+          source: "SIMULATED_SWITCHBOT"
+          simulated: "true"
+          device_id: "sim-switchbot-contact-1"
+
+  - sensor:
+      - name: "Front Door SwitchBot Lock Ultra Battery (Simulated)"
+        unique_id: homeguard_sim_switchbot_lock_ultra_battery
+        device_class: battery
+        unit_of_measurement: "%"
+        state: "{{ states('input_number.switchbot_lock_ultra_battery') | int(0) }}"
+        availability: "{{ is_state('input_select.switchbot_lock_ultra_availability', 'online') }}"
+        attributes:
+          source: "SIMULATED_SWITCHBOT"
+          simulated: "true"

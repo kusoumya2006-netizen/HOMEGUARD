@@ -2,6 +2,7 @@ import type {
   ActiveParentStepView,
   ArrivalStatus,
   AuditLogSummary,
+  DoorDeviceTelemetry,
   FsmState,
   MicState,
   VerificationStatus,
@@ -280,6 +281,98 @@ export function describeMicState(state: MicState | null | undefined): {
         detail: "No audio is being captured; raw audio retention is always 0 seconds.",
       };
   }
+}
+
+export interface DoorDevicePresentation {
+  badgeLabel: string;
+  badgeClass: string;
+  connectionLabel: string;
+  sourceLabel: string;
+  lockStateLabel: string;
+  reconnectionLabel: string | null;
+}
+
+export function describeDoorDeviceTelemetry(
+  device: DoorDeviceTelemetry | null | undefined,
+): DoorDevicePresentation {
+  if (!device) {
+    return {
+      badgeLabel: "Unknown",
+      badgeClass: "hg-badge",
+      connectionLabel: "Unknown",
+      sourceLabel: "UNKNOWN",
+      lockStateLabel: "UNKNOWN",
+      reconnectionLabel: null,
+    };
+  }
+
+  const sourceLabel = device.source === "PHYSICAL" ? "PHYSICAL" : device.source === "SIMULATED" ? "SIMULATED" : "UNKNOWN";
+  const reconnectionLabel =
+    device.connection_status === "reconnecting" || device.lock_state === "RECONNECTING"
+      ? `Reconnecting${device.reconnect_attempts > 0 ? ` (attempt ${device.reconnect_attempts})` : ""}`
+      : device.reconnect_attempts > 0
+        ? `Recovered after ${device.reconnect_attempts} attempt(s)`
+        : null;
+
+  if (device.connection_status === "unavailable" || device.lock_state === "UNAVAILABLE") {
+    return {
+      badgeLabel: "Unavailable",
+      badgeClass: "hg-badge hg-badge-warn",
+      connectionLabel: "Unavailable",
+      sourceLabel,
+      lockStateLabel: "UNAVAILABLE",
+      reconnectionLabel,
+    };
+  }
+  if (device.connection_status === "disconnected") {
+    return {
+      badgeLabel: "Disconnected",
+      badgeClass: "hg-badge hg-badge-danger",
+      connectionLabel: "Disconnected",
+      sourceLabel,
+      lockStateLabel: device.lock_state,
+      reconnectionLabel,
+    };
+  }
+  if (device.connection_status === "reconnecting" || device.lock_state === "RECONNECTING") {
+    return {
+      badgeLabel: "Reconnecting",
+      badgeClass: "hg-badge hg-badge-warn",
+      connectionLabel: "Reconnecting",
+      sourceLabel,
+      lockStateLabel: "RECONNECTING",
+      reconnectionLabel,
+    };
+  }
+  if (device.stale || device.connection_status === "stale") {
+    return {
+      badgeLabel: "Stale state",
+      badgeClass: "hg-badge hg-badge-warn",
+      connectionLabel: "Stale",
+      sourceLabel,
+      lockStateLabel: device.lock_state,
+      reconnectionLabel,
+    };
+  }
+  if (device.connection_status === "unknown" || device.lock_state === "UNKNOWN" && device.adapter_type === "home_assistant") {
+    return {
+      badgeLabel: "Unknown",
+      badgeClass: "hg-badge",
+      connectionLabel: "Unknown",
+      sourceLabel,
+      lockStateLabel: device.lock_state,
+      reconnectionLabel,
+    };
+  }
+
+  return {
+    badgeLabel: sourceLabel === "SIMULATED" ? "Connected · Simulated" : "Connected · Physical",
+    badgeClass: sourceLabel === "SIMULATED" ? "hg-badge hg-badge-warn" : "hg-badge hg-badge-ok",
+    connectionLabel: "Connected",
+    sourceLabel,
+    lockStateLabel: device.lock_state,
+    reconnectionLabel,
+  };
 }
 
 export function describeDoorHealth(health: string | null | undefined): string {

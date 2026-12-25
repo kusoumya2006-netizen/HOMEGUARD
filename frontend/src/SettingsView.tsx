@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { DataPrivacyCentre } from "./DataPrivacyCentre.tsx";
 import { describeDoorHealth, describeMicState, formatLocalTime } from "./formatters.ts";
 import { buildQrSvgPath, encodeQrMatrix } from "./qrCode.ts";
@@ -7,6 +7,7 @@ import type {
   ActiveParentSnapshot,
   GatewayStatusResponse,
   GmailStatusResponse,
+  HouseholdPolicyView,
   NasStatusResponse,
   ParentAuthSession,
   PendingTotpSetup,
@@ -15,6 +16,7 @@ import type {
   Role,
   RoutineDefinition,
   SessionHistoryItem,
+  UpdatePolicyPayload,
 } from "./types.ts";
 
 export interface SettingsViewProps {
@@ -28,10 +30,12 @@ export interface SettingsViewProps {
   gmailStatus?: GmailStatusResponse | null;
   gatewayStatus?: GatewayStatusResponse | null;
   nasStatus?: NasStatusResponse | null;
+  intelligencePolicy?: HouseholdPolicyView | null;
   provisionedUri?: string | null;
   pendingTotp?: PendingTotpSetup | null;
   lastBackupResult: { backup_id: string; scrubbed_rows: number } | null;
   busy: boolean;
+  onUpdatePolicy?: (payload: UpdatePolicyPayload) => Promise<boolean | void> | void;
   onStepUp: (password: string, totpCode: string) => void;
   onExportBackup: () => void;
   onAuthorizeRecovery: () => void;
@@ -62,6 +66,8 @@ export interface SettingsViewProps {
   onSyncGmail?: () => void;
   onToggleOfflineMode?: (offlineMode: boolean) => void;
   onSyncNasBackups?: () => void;
+  haBackupState?: string | null;
+  integrationsPanel?: ReactNode;
   onLogout: () => void;
 }
 
@@ -152,9 +158,11 @@ export function SettingsView({
   gmailStatus = null,
   gatewayStatus = null,
   nasStatus = null,
+  intelligencePolicy = null,
   pendingTotp = null,
   lastBackupResult,
   busy,
+  onUpdatePolicy,
   onStepUp,
   onExportBackup,
   onAuthorizeRecovery,
@@ -175,6 +183,8 @@ export function SettingsView({
   onSyncGmail,
   onToggleOfflineMode,
   onSyncNasBackups,
+  haBackupState = null,
+  integrationsPanel,
   onLogout,
 }: SettingsViewProps) {
   const [stepUpPassword, setStepUpPassword] = useState("");
@@ -194,6 +204,30 @@ export function SettingsView({
   const [showTotpStepUpPrompt, setShowTotpStepUpPrompt] = useState(false);
   const [inlineStepUpPassword, setInlineStepUpPassword] = useState("");
   const [inlineStepUpTotp, setInlineStepUpTotp] = useState("");
+  const [policyRequireConfirm, setPolicyRequireConfirm] = useState(false);
+  const [policyAutoStart, setPolicyAutoStart] = useState(true);
+  const [policyAutoEscalate, setPolicyAutoEscalate] = useState(true);
+  const [policyAutoPause, setPolicyAutoPause] = useState(true);
+  const [policyArrivalTimeout, setPolicyArrivalTimeout] = useState("300");
+  const [policyOverdueThreshold, setPolicyOverdueThreshold] = useState("900");
+  const [policyReminderInterval, setPolicyReminderInterval] = useState("180");
+  const [policyMaxReminders, setPolicyMaxReminders] = useState("3");
+  const [policyRetentionDays, setPolicyRetentionDays] = useState("30");
+
+  useEffect(() => {
+    if (!intelligencePolicy) {
+      return;
+    }
+    setPolicyRequireConfirm(intelligencePolicy.require_parent_confirm_for_routine);
+    setPolicyAutoStart(intelligencePolicy.auto_start_routine_on_confirmed_arrival);
+    setPolicyAutoEscalate(intelligencePolicy.auto_escalate_unconfirmed_arrival);
+    setPolicyAutoPause(intelligencePolicy.auto_pause_blocked_routine);
+    setPolicyArrivalTimeout(String(intelligencePolicy.arrival_confirm_timeout_sec));
+    setPolicyOverdueThreshold(String(intelligencePolicy.routine_overdue_threshold_sec));
+    setPolicyReminderInterval(String(intelligencePolicy.reminder_interval_sec));
+    setPolicyMaxReminders(String(intelligencePolicy.max_reminders));
+    setPolicyRetentionDays(String(intelligencePolicy.session_retention_days));
+  }, [intelligencePolicy]);
 
   const qrResult = useMemo<{
     qr: { size: number; path: string } | null;
@@ -689,12 +723,14 @@ export function SettingsView({
             <dd>{readiness?.lan_exposure_allowed ? "Authorized LAN" : "Local loopback only"}</dd>
             {isAdmin ? (
               <>
-                <dt>Gmail intelligence</dt>
+                <dt>Gmail integration</dt>
                 <dd>
                   {gmailStatus?.status ?? "DISCONNECTED"}
-                  {gmailStatus && !gmailStatus.oauth_configured
-                    ? " (set HOMEGUARD_GMAIL__CLIENT_ID to enable OAuth)"
-                    : " (read-only local sync)"}
+                  {gmailStatus?.account_email
+                    ? ` (${gmailStatus.account_email}${gmailStatus.last_history_id ? ` · history ${gmailStatus.last_history_id}` : ""})`
+                    : !gmailStatus?.oauth_configured
+                      ? ` (set HOMEGUARD_GMAIL__CLIENT_ID for ${gmailStatus?.dedicated_account_email ?? "guardhome76@gmail.com"})`
+                      : ` (dedicated account: ${gmailStatus?.dedicated_account_email ?? "guardhome76@gmail.com"})`}
                 </dd>
                 <dt>Gateway offline switch</dt>
                 <dd>
@@ -702,6 +738,8 @@ export function SettingsView({
                     ? "Active — all external internet requests blocked"
                     : "Allowlisted Gmail OAuth permitted"}
                 </dd>
+                <dt>System · Backups (Home Assistant)</dt>
+                <dd>{haBackupState ?? "Not reported"}</dd>
                 <dt>QNAP NAS TS-231P vault</dt>
                 <dd>
                   {nasStatus ? `${nasStatus.status} · ${nasStatus.detail}` : gatewayStatus?.nas_status ?? "NOT_CONFIGURED"}
@@ -732,22 +770,13 @@ export function SettingsView({
                 Run recovery check
               </button>
               {onNavigateTab ? (
-                <>
-                  <button
-                    type="button"
-                    className="hg-btn"
-                    onClick={() => onNavigateTab("routine")}
-                  >
-                    Open Weekly Intelligence
-                  </button>
-                  <button
-                    type="button"
-                    className="hg-btn"
-                    onClick={() => onNavigateTab("experience")}
-                  >
-                    Open Experience Centre
-                  </button>
-                </>
+                <button
+                  type="button"
+                  className="hg-btn"
+                  onClick={() => onNavigateTab("routine")}
+                >
+                  Open Automations
+                </button>
               ) : null}
               {onToggleOfflineMode ? (
                 <button
@@ -977,6 +1006,159 @@ export function SettingsView({
         onHouseholdCleanup={onHouseholdCleanup}
         onNavigateTab={onNavigateTab}
       />
+
+      {integrationsPanel ? (
+        <section className="hg-stack" aria-label="Settings Home Assistant Integrations">
+          {integrationsPanel}
+        </section>
+      ) : null}
+
+      {intelligencePolicy ? (
+        <section className="hg-card" aria-label="Household intelligence policy controls">
+          <div className="hg-card-header">
+            <div>
+              <p className="hg-eyebrow">Parent Policy Controls</p>
+              <h2 className="hg-card-title">Household automation &amp; safety policy</h2>
+            </div>
+            <span className="hg-badge hg-badge-ok">Auto-unlock locked OFF</span>
+          </div>
+          <p className="hg-muted">
+            Configure when routines activate, overdue detection windows, and escalation policies.
+            Automatic physical lock unlocking is permanently prohibited.
+          </p>
+          <form
+            onSubmit={async (e) => {
+              e.preventDefault();
+              await onUpdatePolicy?.({
+                require_parent_confirm_for_routine: policyRequireConfirm,
+                auto_start_routine_on_confirmed_arrival: policyAutoStart,
+                auto_escalate_unconfirmed_arrival: policyAutoEscalate,
+                auto_pause_blocked_routine: policyAutoPause,
+                arrival_confirm_timeout_sec: Math.max(30, Number(policyArrivalTimeout) || 300),
+                routine_overdue_threshold_sec: Math.max(30, Number(policyOverdueThreshold) || 900),
+                reminder_interval_sec: Math.max(60, Number(policyReminderInterval) || 180),
+                max_reminders: Math.min(5, Math.max(1, Number(policyMaxReminders) || 3)),
+                session_retention_days: Math.max(1, Number(policyRetentionDays) || 30),
+                allow_automatic_unlock: false,
+              });
+            }}
+          >
+            <div className="hg-form-grid">
+              <label className="hg-field">
+                <span className="hg-label">Arrival timeout (sec)</span>
+                <input
+                  className="hg-input"
+                  type="number"
+                  min={30}
+                  max={3600}
+                  value={policyArrivalTimeout}
+                  onChange={(e) => setPolicyArrivalTimeout(e.target.value)}
+                  disabled={!isAdmin}
+                />
+              </label>
+              <label className="hg-field">
+                <span className="hg-label">Routine overdue window (sec)</span>
+                <input
+                  className="hg-input"
+                  type="number"
+                  min={30}
+                  max={14400}
+                  value={policyOverdueThreshold}
+                  onChange={(e) => setPolicyOverdueThreshold(e.target.value)}
+                  disabled={!isAdmin}
+                />
+              </label>
+              <label className="hg-field">
+                <span className="hg-label">Reminder interval (sec)</span>
+                <input
+                  className="hg-input"
+                  type="number"
+                  min={60}
+                  max={3600}
+                  value={policyReminderInterval}
+                  onChange={(e) => setPolicyReminderInterval(e.target.value)}
+                  disabled={!isAdmin}
+                />
+              </label>
+              <label className="hg-field">
+                <span className="hg-label">Max reminders per step</span>
+                <input
+                  className="hg-input"
+                  type="number"
+                  min={1}
+                  max={5}
+                  value={policyMaxReminders}
+                  onChange={(e) => setPolicyMaxReminders(e.target.value)}
+                  disabled={!isAdmin}
+                />
+              </label>
+              <label className="hg-field">
+                <span className="hg-label">Session retention (days)</span>
+                <input
+                  className="hg-input"
+                  type="number"
+                  min={1}
+                  max={365}
+                  value={policyRetentionDays}
+                  onChange={(e) => setPolicyRetentionDays(e.target.value)}
+                  disabled={!isAdmin}
+                />
+              </label>
+            </div>
+            <div style={{ display: "grid", gap: "0.45rem", marginTop: "0.75rem" }}>
+              <label style={{ display: "inline-flex", gap: "0.45rem", alignItems: "center" }}>
+                <input
+                  type="checkbox"
+                  checked={policyRequireConfirm}
+                  onChange={(e) => setPolicyRequireConfirm(e.target.checked)}
+                  disabled={!isAdmin}
+                />
+                <span className="hg-small">Require parent confirmation before routine activation</span>
+              </label>
+              <label style={{ display: "inline-flex", gap: "0.45rem", alignItems: "center" }}>
+                <input
+                  type="checkbox"
+                  checked={policyAutoStart}
+                  onChange={(e) => setPolicyAutoStart(e.target.checked)}
+                  disabled={!isAdmin}
+                />
+                <span className="hg-small">Automatically start authorised routine after confirmation</span>
+              </label>
+              <label style={{ display: "inline-flex", gap: "0.45rem", alignItems: "center" }}>
+                <input
+                  type="checkbox"
+                  checked={policyAutoEscalate}
+                  onChange={(e) => setPolicyAutoEscalate(e.target.checked)}
+                  disabled={!isAdmin}
+                />
+                <span className="hg-small">Escalate unconfirmed arrivals after timeout</span>
+              </label>
+              <label style={{ display: "inline-flex", gap: "0.45rem", alignItems: "center" }}>
+                <input
+                  type="checkbox"
+                  checked={policyAutoPause}
+                  onChange={(e) => setPolicyAutoPause(e.target.checked)}
+                  disabled={!isAdmin}
+                />
+                <span className="hg-small">Pause blocked routines until resolved</span>
+              </label>
+            </div>
+            {isAdmin && onUpdatePolicy ? (
+              <div className="hg-actions">
+                <button
+                  type="submit"
+                  className="hg-btn hg-btn-primary"
+                  disabled={busy || !authSession.step_up_valid}
+                >
+                  {authSession.step_up_valid
+                    ? "Save household policy"
+                    : "Confirm identity above to save policy"}
+                </button>
+              </div>
+            ) : null}
+          </form>
+        </section>
+      ) : null}
     </div>
   );
 }
