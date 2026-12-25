@@ -6004,3 +6004,40 @@ test("HomeAssistantSection surfaces inline Allow Control and batch enable for no
   assert.match(html, /Allow Lock/);
   assert.match(html, /Individual approval required/);
 });
+
+test("SignInView embeds Experience HOMEGUARD product film and vercel.json excludes media/images from SPA fallback", () => {
+  const html = renderToStaticMarkup(
+    createElement(SignInView, {
+      busy: false,
+      error: null,
+      devAvailable: false,
+      onLogin: () => {},
+      onStartDemo: () => {},
+    }),
+  );
+
+  assert.match(html, /Experience HOMEGUARD\./);
+  assert.match(
+    html,
+    /Discover how HOMEGUARD brings your home, intelligence and everyday life together\./,
+  );
+  assert.match(html, /A home that thinks ahead\./);
+  assert.match(html, /src="\/media\/homeguard-product-film\.mp4"/);
+  assert.match(html, /poster="\/images\/hero-sanctuary\.jpg"/);
+  assert.match(html, /preload="none"/);
+  assert.match(html, /playsInline=""/);
+  assert.match(html, /kind="captions"/);
+  assert.match(html, /src="\/media\/homeguard-product-film\.vtt"/);
+  assert.match(html, /aria-label="Play HOMEGUARD product film"/);
+  assert.match(html, /aria-label="Seek video"/);
+  assert.match(html, /aria-label="Mute video"/);
+  assert.match(html, /aria-label="Toggle fullscreen"/);
+  assert.match(html, /Read transcript/);
+
+  const vercelConfig = JSON.parse(
+    readFileSync(new URL("../vercel.json", import.meta.url), "utf8"),
+  );
+  const rewriteSource = vercelConfig.rewrites?.[0]?.source ?? "";
+  assert.match(rewriteSource, /media\//);
+  assert.match(rewriteSource, /images\//);
+});

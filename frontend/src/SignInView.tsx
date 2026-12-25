@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { ProductDemoFilm } from "./ProductDemoFilm.tsx";
 import { HERO_SANCTUARY_IMAGE } from "./roomImagery.ts";
 
 export interface SignInViewProps {
@@ -39,7 +40,8 @@ export function SignInView({
   const displayedError = localError ?? error;
 
   return (
-    <div className="hg-ed-signin">
+    <div className="hg-ed-public-page">
+      <div className="hg-ed-signin">
       <section className="hg-ed-signin-visual" aria-label="HOMEGUARD editorial introduction">
         <div className="hg-ed-signin-topbar">
           <span className="hg-ed-wordmark-dark">HOMEGUARD</span>
@@ -228,6 +230,9 @@ export function SignInView({
           ) : null}
         </div>
       </section>
+      </div>
+
+      <ProductDemoFilm />
     </div>
   );
 }

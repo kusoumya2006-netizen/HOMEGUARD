@@ -50,6 +50,7 @@ tmp/
 *.tmp
 *.log
 *.mp4
+!frontend/public/media/homeguard-product-film.mp4
 *.mov
 *.webm
 *.mkv
