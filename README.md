@@ -2,7 +2,7 @@
 
 ### A home that thinks ahead.
 
-HOMEGUARD AI is a **local-first, privacy-preserving intelligent home operating system** that combines real Home Assistant hardware control, deterministic child-arrival and household-routine safety workflows, encrypted on-device storage, Gmail productivity intelligence, and a local AI Companion — wrapped in a calm, editorial architectural interface.
+HOMEGUARD AI is a **local-first, privacy-preserving intelligent home operating system** that combines real Home Assistant hardware control, deterministic child-arrival and household-routine safety workflows, persistent Life Planner task management, encrypted on-device storage, Gmail productivity intelligence, and a local AI Companion — wrapped in a calm, editorial architectural interface.
 
 > **Honest Project Status:** HOMEGUARD AI is an active engineering prototype and demonstrable software platform, **not** a safety-certified security alarm or substitute for adult supervision. See the verified status matrix below for exact boundaries between software verification, live Home Assistant verification, and pending physical/production steps.
 
@@ -29,6 +29,21 @@ flowchart LR
   API -. "Allowlisted OAuth 2.0\n(readonly + send)" .-> GMAIL["Gmail API\n(guardhome76@gmail.com)"]
 ```
 
+### Persistent Task Management & Life Planner API
+
+Tasks, schedules, recurring chores, and approved Gmail-to-task items persist directly in the encrypted SQLCipher database (`LIFE_PLANNER` / `HOUSEHOLD` repositories) and survive backend restarts:
+
+| Method & Endpoint | Capability |
+| --- | --- |
+| `GET /api/v1/life-planner/overview` | Timeline groups (`OVERDUE`, `TODAY`, `TOMORROW`, `THIS_WEEK`, `NEXT_WEEK`, `LATER`, `UNCERTAIN`), counts, conflicts, and completed tasks |
+| `POST /api/v1/life-planner/tasks` | Create persistent task (`title`, `description`, `due_date_local`, `priority`, `category`, `task_audience`, `recurrence`) |
+| `PATCH /api/v1/life-planner/tasks/{task_id}` | Edit task title, description, due date, priority, category, or recurrence |
+| `DELETE /api/v1/life-planner/tasks/{task_id}` | Delete task with authorization and CSRF |
+| `POST /api/v1/life-planner/tasks/{task_id}/complete` | Mark complete with evidence provenance (`PARENT_VERIFIED` / `CHILD_REPORTED`) |
+| `POST /api/v1/life-planner/tasks/{task_id}/reopen` | Reopen a completed task |
+| `POST /api/v1/life-planner/dates` · `PATCH` · `DELETE` | Manage birthdays, appointments, deadlines, and calendar events |
+| `POST /api/v1/life-planner/candidates/{item_id}/approve` | Atomically approve Gmail-extracted items into planner tasks (Step-Up + CSRF + deduplication) |
+
 ### Why the backend should stay persistent (not serverless)
 A serverless Python function is a poor fit for HOMEGUARD's backend because it requires:
 - Long-lived **Home Assistant WebSocket** listeners and **SSE** dashboard streams (`/api/v1/events/stream`).
@@ -44,6 +59,7 @@ Recommended topology: host the **frontend on Vercel** (with `VITE_HOMEGUARD_API_
 | Area | Status | Notes |
 | --- | --- | --- |
 | Backend quality (`ruff`, `mypy`, `pytest`) | **Verified** | `ruff` clean, `mypy` clean (`193` files), **`237/237` pytest passed** |
+| Task, rollover, Gmail & auth suites | **Verified** | `17/17` passed (`test_life_planner.py`, `test_daily_task_lifecycle_and_rollover.py`, `test_gmail_weekly_intelligence.py`, `test_phase7_auth_rbac_and_parent_api.py`) |
 | Frontend quality (`tsc`, `npm test`, `vite build`) | **Verified** | **`39/39` Node tests passed**, clean Vite production build |
 | Persistent auth sessions (v16 `AUTH_SESSIONS`) | **Verified** | Stores SHA-256 hashed session IDs only; survives backend restarts |
 | Editorial dual-polarity UI (`johntorres.co`-inspired) | **Verified (Demo Browser)** | Warm alabaster hero, 3:2 room carousel, obsidian hairline rows, full-screen nav overlay |
@@ -56,6 +72,26 @@ Recommended topology: host the **frontend on Vercel** (with `VITE_HOMEGUARD_API_
 | ESP32 Bluetooth Proxy & sensor expansion | **Documented** | See [ESP32_HARDWARE_GUIDE.md](docs/integrations/ESP32_HARDWARE_GUIDE.md); physical flashing pending |
 | Regional profiles (`Japan`/`India`) | **Helper added** | [regional.ts](frontend/src/regional.ts) supports `JP`/`IN`, `JPY`/`INR`, `JST`/`IST`, `°C`/`°F` |
 | Production Vercel + Tailscale live sign-in | **Pending deploy** | Local build & `vercel.json` rewrite tests pass; verify on live HTTPS deployment |
+
+---
+
+## Repository Guide
+
+| Folder | What you will find |
+| --- | --- |
+| `frontend/` | The React dashboard, editorial design system, room imagery, and Node tests. |
+| `backend/homeguard/api/` | FastAPI endpoints (`auth`, `life_planner`, `home_assistant`, `gmail`, `household`, `smarthome`). |
+| `backend/homeguard/domain/` | Core household, schedule, and deterministic FSM rules. |
+| `backend/homeguard/tasks/` | Occurrence-based task lifecycle logic. |
+| `backend/homeguard/life_planner/` | Persistent planner service and grouping models. |
+| `backend/homeguard/adapters/` | Home Assistant, SwitchBot, door simulator, speech, and AI adapters. |
+| `backend/homeguard/persistence/` | SQLCipher database, migrations (`v1`–`v16`), backup, and repositories. |
+| `backend/homeguard/security/` | Argon2id, TOTP, CSRF, RBAC, Step-Up, and persistent hashed sessions. |
+| `native/` | Native macOS application and speech components. |
+| `speech_worker/` | Speech worker process. |
+| `tests/` | Backend unit, integration, privacy, and reliability tests. |
+| `docs/` | Setup, architecture, ESP32, SwitchBot, security, and release documentation. |
+| `scripts/` | Development, setup, and verification scripts. |
 
 ---
 
