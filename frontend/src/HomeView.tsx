@@ -576,14 +576,19 @@ export function HomeView({
         {/* BAND 2: FULL-BLEED 3:2 ARCHITECTURAL SHOWCASE CAROUSEL */}
         <div className="hg-ed-carousel-wrap" aria-label="Spaces and rooms showcase">
           <div className="hg-ed-carousel-track" ref={carouselRef}>
-            {carouselSlides.map((slide) => (
+            {carouselSlides.map((slide, idx) => (
               <button
                 key={slide.id}
                 type="button"
                 className="hg-ed-carousel-slide"
                 onClick={slide.onSelect}
               >
-                <img src={slide.image} alt={slide.title} className="hg-ed-carousel-img" />
+                <img
+                  src={slide.image}
+                  alt={slide.title}
+                  loading={idx === 0 ? "eager" : "lazy"}
+                  className="hg-ed-carousel-img"
+                />
                 <div className="hg-ed-carousel-scrim" />
                 <div className="hg-ed-carousel-caption">
                   <span className="hg-ed-carousel-title">{slide.title}</span>
@@ -686,7 +691,7 @@ export function HomeView({
                       className="hg-ed-room-media"
                       onClick={() => setSelectedRoomDrawer(rs.room)}
                     >
-                      <img src={rs.image} alt={rs.room} className="hg-ed-room-img" />
+                      <img src={rs.image} alt={rs.room} loading="lazy" className="hg-ed-room-img" />
                     </button>
                     <div className="hg-ed-room-meta">
                       <span className="hg-ed-eyebrow">{rs.eyebrow}</span>

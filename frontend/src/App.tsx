@@ -1067,6 +1067,31 @@ export function App() {
             ) : null}
           </div>
 
+          <nav className="hg-ed-quick-nav" aria-label="Quick navigation">
+            {navItems.map((item) => {
+              const shortLabel =
+                item.id === "security"
+                  ? "Security"
+                  : item.id === "companion"
+                    ? "Companion"
+                    : item.label;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  className={`hg-ed-quick-link ${activeTab === item.id ? "is-active" : ""}`}
+                  aria-current={activeTab === item.id ? "page" : undefined}
+                  onClick={() => {
+                    setMenuOpen(false);
+                    setActiveTab(item.id);
+                  }}
+                >
+                  {shortLabel}
+                </button>
+              );
+            })}
+          </nav>
+
           <div className="hg-ed-header-right">
             {!enrollmentLocked &&
             (parentSnapshot?.emergency_active ||

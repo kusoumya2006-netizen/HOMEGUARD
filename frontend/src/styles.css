@@ -3040,21 +3040,22 @@ a:focus-visible {
 }
 
 .hg-ed-header-inner {
-  max-width: 1400px;
+  max-width: 1440px;
   height: 100%;
   margin: 0 auto;
-  padding: 0 clamp(1.25rem, 3.5vw, 3rem);
+  padding: 0 clamp(1.25rem, 3vw, 2.5rem);
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 1rem;
+  gap: 0.9rem;
 }
 
 .hg-ed-header-left,
 .hg-ed-header-right {
   display: flex;
   align-items: center;
-  gap: 1.15rem;
+  flex-shrink: 0;
+  gap: 0.75rem;
 }
 
 .hg-ed-brand-btn {
@@ -3064,15 +3065,17 @@ a:focus-visible {
   padding: 0;
   color: inherit;
   cursor: pointer;
+  flex-shrink: 0;
 }
 
 .hg-ed-wordmark,
 .hg-ed-wordmark-dark {
   font-family: var(--hg-font-editorial);
-  font-size: 1.12rem;
+  font-size: 1.04rem;
   font-weight: 600;
-  letter-spacing: 0.22em;
+  letter-spacing: 0.2em;
   text-transform: uppercase;
+  white-space: nowrap;
 }
 
 .hg-ed-wordmark-dark {
@@ -3082,11 +3085,13 @@ a:focus-visible {
 .hg-ed-live-pill {
   display: inline-flex;
   align-items: center;
-  gap: 0.45rem;
-  font-size: 0.72rem;
-  letter-spacing: 0.1em;
+  gap: 0.4rem;
+  font-size: 0.68rem;
+  letter-spacing: 0.08em;
   text-transform: uppercase;
-  opacity: 0.72;
+  white-space: nowrap;
+  flex-shrink: 0;
+  opacity: 0.76;
 }
 
 .hg-ed-live-dot {
@@ -3094,6 +3099,7 @@ a:focus-visible {
   height: 7px;
   border-radius: 999px;
   background: currentColor;
+  flex-shrink: 0;
 }
 
 .hg-ed-live-pill.is-connected .hg-ed-live-dot {
@@ -3105,13 +3111,15 @@ a:focus-visible {
 }
 
 .hg-ed-demo-tag {
-  font-size: 0.68rem;
-  letter-spacing: 0.1em;
+  font-size: 0.62rem;
+  letter-spacing: 0.06em;
   text-transform: uppercase;
-  padding: 0.2rem 0.6rem;
+  padding: 0.18rem 0.52rem;
   border-radius: 999px;
   border: 1px solid currentColor;
-  opacity: 0.68;
+  white-space: nowrap;
+  flex-shrink: 0;
+  opacity: 0.7;
 }
 
 .hg-ed-header-alert {
@@ -3125,6 +3133,8 @@ a:focus-visible {
   text-transform: uppercase;
   padding: 0.3rem 0.75rem;
   border-radius: 999px;
+  white-space: nowrap;
+  flex-shrink: 0;
   cursor: pointer;
 }
 
@@ -3133,8 +3143,10 @@ a:focus-visible {
   border: none;
   background: transparent;
   color: inherit;
-  font-size: 0.85rem;
+  font-size: 0.82rem;
   font-weight: 500;
+  white-space: nowrap;
+  flex-shrink: 0;
   opacity: 0.78;
   cursor: pointer;
   padding: 0.25rem 0;
@@ -3187,8 +3199,8 @@ a:focus-visible {
 .hg-ed-menu-overlay {
   position: fixed;
   inset: 0;
-  z-index: 65;
-  background: var(--hg-ed-obsidian);
+  z-index: 80;
+  background: #0d0c0c;
   color: var(--hg-ed-paper);
   overflow-y: auto;
   animation: hg-ed-fade-in 180ms ease;
@@ -3480,11 +3492,14 @@ a:focus-visible {
 /* Band 2: Full-Bleed 3:2 Horizontal Showcase Carousel */
 .hg-ed-carousel-wrap {
   margin-top: clamp(2.5rem, 5vw, 4.5rem);
+  overflow-x: clip;
+  max-width: 100%;
 }
 
 .hg-ed-carousel-track {
   display: flex;
   gap: 20px;
+  max-width: 100%;
   overflow-x: auto;
   scroll-snap-type: x mandatory;
   padding: 0 clamp(1.25rem, 3.5vw, 3rem);
@@ -4190,5 +4205,215 @@ a:focus-visible {
 
   .hg-ed-carousel-slide {
     flex: 0 0 86vw;
+  }
+}
+
+/* =========================================================================
+   PERSISTENT COMPACT DESKTOP NAV + COHESIVE MOTION DESIGN SYSTEM
+   ========================================================================= */
+
+:root {
+  --hg-ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+  --hg-motion-micro: 170ms;
+  --hg-motion-ctrl: 210ms;
+  --hg-motion-modal: 280ms;
+  --hg-motion-page: 360ms;
+  --hg-motion-image: 650ms;
+}
+
+.hg-ed-quick-nav {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex: 1 1 auto;
+  min-width: 0;
+  gap: 0.9rem;
+  overflow-x: auto;
+  scrollbar-width: none;
+  padding: 0 0.25rem;
+}
+
+.hg-ed-quick-nav::-webkit-scrollbar {
+  display: none;
+}
+
+.hg-ed-quick-link {
+  appearance: none;
+  position: relative;
+  border: none;
+  background: transparent;
+  color: inherit;
+  font-size: 0.78rem;
+  font-weight: 500;
+  letter-spacing: 0.01em;
+  padding: 0.35rem 0;
+  white-space: nowrap;
+  flex-shrink: 0;
+  opacity: 0.64;
+  cursor: pointer;
+  transition: opacity var(--hg-motion-micro) var(--hg-ease-out);
+}
+
+.hg-ed-quick-link::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: -2px;
+  height: 1.5px;
+  background: var(--hg-ed-crimson);
+  transform: scaleX(0);
+  transform-origin: left center;
+  transition: transform var(--hg-motion-ctrl) var(--hg-ease-out);
+}
+
+.hg-ed-quick-link:hover {
+  opacity: 0.95;
+}
+
+.hg-ed-quick-link.is-active {
+  opacity: 1;
+}
+
+.hg-ed-quick-link.is-active::after {
+  transform: scaleX(1);
+}
+
+@media (max-width: 1360px) {
+  .hg-ed-header-inner {
+    padding: 0 1.25rem;
+    gap: 0.65rem;
+  }
+
+  .hg-ed-quick-nav {
+    gap: 0.68rem;
+  }
+
+  .hg-ed-quick-link {
+    font-size: 0.75rem;
+  }
+}
+
+@media (max-width: 1120px) {
+  .hg-ed-quick-nav {
+    display: none;
+  }
+}
+
+@media (max-width: 640px) {
+  .hg-ed-header-inner {
+    padding: 0 1rem;
+    gap: 0.5rem;
+  }
+
+  .hg-ed-header-left,
+  .hg-ed-header-right {
+    gap: 0.55rem;
+  }
+
+  .hg-ed-wordmark {
+    font-size: 0.9rem;
+    letter-spacing: 0.16em;
+  }
+
+  .hg-ed-live-pill > span:last-child,
+  .hg-ed-header-left .hg-ed-demo-tag {
+    display: none;
+  }
+
+  .hg-ed-menu-meta {
+    gap: 0.75rem;
+  }
+
+  .hg-ed-menu-meta .hg-ed-text-link {
+    white-space: nowrap;
+    flex-shrink: 0;
+  }
+
+  .hg-guide-launcher {
+    right: 0.85rem;
+    bottom: 0.85rem;
+    padding: 0.5rem 0.8rem;
+    font-size: 0.74rem;
+  }
+}
+
+/* Subtle, GPU-composited motion */
+@keyframes hg-ed-rise {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes hg-ed-modal-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.hg-ed-overview,
+.hg-ed-workspace-intro {
+  animation: hg-ed-rise var(--hg-motion-page) var(--hg-ease-out);
+}
+
+.hg-ed-room-modal,
+.hg-modal-card {
+  animation: hg-ed-modal-in var(--hg-motion-modal) var(--hg-ease-out);
+}
+
+.hg-btn:active:not(:disabled),
+.hg-ed-btn-primary:active:not(:disabled),
+.hg-ed-btn-outline:active:not(:disabled),
+.hg-circle-btn:active {
+  transform: scale(0.98);
+}
+
+.hg-ed-room-img,
+.hg-ed-carousel-img,
+.hg-ed-signin-img {
+  transition: transform var(--hg-motion-image) var(--hg-ease-out), opacity var(--hg-motion-image) var(--hg-ease-out);
+}
+
+.hg-btn,
+.hg-ed-btn-primary,
+.hg-ed-btn-outline,
+.hg-ed-text-link,
+.hg-ed-text-link-dark {
+  transition:
+    background-color var(--hg-motion-ctrl) var(--hg-ease-out),
+    border-color var(--hg-motion-ctrl) var(--hg-ease-out),
+    color var(--hg-motion-ctrl) var(--hg-ease-out),
+    opacity var(--hg-motion-micro) var(--hg-ease-out),
+    transform var(--hg-motion-micro) var(--hg-ease-out);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .hg-ed-overview,
+  .hg-ed-workspace-intro,
+  .hg-ed-room-modal,
+  .hg-modal-card,
+  .hg-ed-menu-overlay {
+    animation: none !important;
+  }
+  .hg-ed-quick-link::after,
+  .hg-ed-room-img,
+  .hg-ed-carousel-img,
+  .hg-ed-signin-img,
+  .hg-ed-index-row,
+  .hg-ed-index-arrow,
+  .hg-btn,
+  .hg-ed-btn-primary,
+  .hg-ed-btn-outline {
+    transition: none !important;
   }
 }
