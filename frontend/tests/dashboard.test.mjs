@@ -6041,3 +6041,171 @@ test("SignInView embeds Experience HOMEGUARD product film and vercel.json exclud
   assert.match(rewriteSource, /media\//);
   assert.match(rewriteSource, /images\//);
 });
+
+test("Restored orange HomeView eliminates oversized decorative images and exposes live HA quick controls", () => {
+  const html = renderToStaticMarkup(
+    createElement(HomeView, {
+      snapshot: null,
+      routines: [],
+      door: null,
+      readiness: null,
+      haIntegration: {
+        enabled: true,
+        base_url: "http://192.168.64.3:80",
+        status: "CONNECTED",
+        ws_status: "CONNECTED",
+        version: "2026.12.0",
+        location_name: "Home",
+        total_entity_count: 4,
+        available_device_count: 4,
+        allowlisted_switch_count: 1,
+        locks: [
+          {
+            entity_id: "lock.lock_ultra_1b74",
+            friendly_name: "Lock Ultra",
+            state: "locked",
+            online: true,
+            room: "Front Door",
+            door_entity_id: "binary_sensor.lock_ultra_1b74",
+            door_state: "closed",
+            door_last_changed_utc: null,
+            battery_pct: 92,
+            half_locked: false,
+            unclosed_alarm: false,
+            unlocked_alarm: false,
+            auto_lock_paused: false,
+            calibrated: true,
+            keypad_entity_prefix: null,
+            keypad_battery_pct: null,
+            keypad_duress_alarm: false,
+            keypad_tamper: false,
+            allowlisted: false,
+            last_updated_utc: null,
+            source: "HOME_ASSISTANT",
+          },
+        ],
+        lights: [
+          {
+            entity_id: "light.living_room_lamp",
+            friendly_name: "Living Room Lamp",
+            state: "off",
+            online: true,
+            brightness_pct: null,
+            color_mode: "onoff",
+            supported_color_modes: ["onoff"],
+            allowlisted: true,
+            last_updated_utc: null,
+            room: "Living Room",
+            source: "HOME_ASSISTANT",
+          },
+        ],
+        switches: [
+          {
+            entity_id: "switch.meross_plug",
+            friendly_name: "Meross Plug",
+            state: "on",
+            online: true,
+            device_class: "outlet",
+            is_meross_candidate: true,
+            allowlisted: true,
+            last_updated_utc: null,
+            room: "Office Room",
+            power_kw: 0.14,
+            source: "HOME_ASSISTANT",
+          },
+          {
+            entity_id: "switch.piano_ac_power",
+            friendly_name: "Piano AC Power",
+            state: "on",
+            online: true,
+            device_class: "switch",
+            is_meross_candidate: false,
+            allowlisted: true,
+            last_updated_utc: null,
+            room: "Piano Room",
+            source: "HOME_ASSISTANT",
+          },
+        ],
+        climates: [
+          {
+            entity_id: "climate.living_room_ac",
+            friendly_name: "Piano Room AC",
+            state: "cool",
+            hvac_action: "cooling",
+            current_temperature: 23,
+            target_temperature: 21,
+            min_temp: 16,
+            max_temp: 30,
+            target_temp_step: 1,
+            temperature_unit: "°C",
+            hvac_modes: ["off", "cool", "heat"],
+            fan_mode: "auto",
+            fan_modes: ["auto"],
+            swing_mode: null,
+            swing_modes: [],
+            humidity_pct: 52,
+            outside_temperature: 14,
+            power_kw: 0.45,
+            energy_kwh_today: 2.1,
+            paired_power_switch_id: "switch.piano_ac_power",
+            online: true,
+            allowlisted: true,
+            last_updated_utc: null,
+            room: "Piano Room",
+            source: "HOME_ASSISTANT",
+          },
+        ],
+        sensors: [],
+        rooms: [
+          {
+            room: "Piano Room",
+            climate_ids: ["climate.living_room_ac"],
+            switch_ids: [],
+            light_ids: [],
+            sensor_ids: [],
+            temperature_c: 23,
+            humidity_pct: 52,
+            power_kw: 0.45,
+            energy_kwh_today: 2.1,
+          },
+        ],
+        safety_alerts: [],
+        automation_rules: [],
+        automation_executions: [],
+        recent_events: [],
+        last_event_received: null,
+        last_successful_connection_utc: null,
+        last_sync_at_utc: null,
+        last_error_code: null,
+        last_error_detail: null,
+        reconnect_attempts: 0,
+        lock_monitoring_only: true,
+      },
+      busy: false,
+      onConfirmArrival: () => {},
+      onAckEmergency: () => {},
+      onControlHaSwitch: () => {},
+      onControlHaLight: () => {},
+      onControlHaClimate: () => {},
+      onNavigate: () => {},
+    }),
+  );
+
+  // Scoped terracotta orange dashboard restored, ZERO decorative photos
+  assert.match(html, /hg-home-terracotta/);
+  assert.doesNotMatch(html, /<img\b/i);
+  assert.match(html, /Quick Controls · Live Home Assistant/);
+  assert.match(html, /Room-by-room summary/);
+  // Monitoring-only lock safety preserved (no Unlock button)
+  assert.match(html, /Lock Ultra/);
+  assert.match(html, /Monitoring-only/);
+  assert.doesNotMatch(html, />Unlock</);
+  // Real direct ON/OFF controls + deduplicated paired AC power switch
+  assert.match(html, /Living Room Lamp/);
+  assert.match(html, /Turn ON/);
+  assert.match(html, /Meross Plug/);
+  assert.match(html, /Turn OFF/);
+  assert.doesNotMatch(html, /Piano AC Power/);
+  assert.match(html, /Piano Room AC/);
+  assert.match(html, /Now 23°C → Set 21°C/);
+});

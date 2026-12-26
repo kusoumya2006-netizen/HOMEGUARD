@@ -1039,7 +1039,11 @@ export function App() {
   const activeNavMeta = navItems.find((item) => item.id === activeTab) ?? navItems[0];
 
   return (
-    <div className={`hg-app-frame ${isOverview ? "hg-ed-frame-overview" : "hg-ed-frame-workspace"}`}>
+    <div
+      className={`hg-app-frame ${
+        isOverview ? "hg-ed-frame-overview hg-home-shell-light" : "hg-ed-frame-workspace"
+      }`}
+    >
       <header className={`hg-ed-header ${isOverview ? "hg-ed-header-light" : "hg-ed-header-dark"}`}>
         <div className="hg-ed-header-inner">
           <div className="hg-ed-header-left">
@@ -1415,6 +1419,27 @@ export function App() {
             }
             onAckEmergency={(aid) =>
               void runAction("Silence alarm", () => parentClient.ackEmergency(aid))
+            }
+            onControlHaSwitch={(entityId, action) =>
+              void runAction(`Switch ${entityId} (${action})`, async () => {
+                const res = await parentClient.controlHomeAssistantSwitch(entityId, action);
+                setHaIntegration(res.snapshot);
+                assertHaExecutionVerified(res.snapshot, entityId, `Switch ${entityId}`);
+              })
+            }
+            onControlHaLight={(entityId, payload) =>
+              void runAction(`Light ${entityId} (${payload.action})`, async () => {
+                const res = await parentClient.controlHomeAssistantLight(entityId, payload);
+                setHaIntegration(res.snapshot);
+                assertHaExecutionVerified(res.snapshot, entityId, `Light ${entityId}`);
+              })
+            }
+            onControlHaClimate={(entityId, payload) =>
+              void runAction(`Climate ${entityId} (${payload.action})`, async () => {
+                const res = await parentClient.controlHomeAssistantClimate(entityId, payload);
+                setHaIntegration(res.snapshot);
+                assertHaExecutionVerified(res.snapshot, entityId, `Climate ${entityId}`);
+              })
             }
             onDecideAction={(actionId, decision) =>
               void runAction(
