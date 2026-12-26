@@ -196,8 +196,7 @@ cd frontend && npx tsc --noEmit && npm test && npm run build
 
 - **Repository:** [kusoumya2006-netizen/HOMEGUARD](https://github.com/kusoumya2006-netizen/HOMEGUARD)
 - **Maintainer / Repository Owner:** `kusoumya2006-netizen`
-- **Contributor Credits:** Verified project contributors including Thoufik *(add exact full name, role, and profile links before publishing)*.
-
+  
 ---
 
 ## License & Disclaimer
